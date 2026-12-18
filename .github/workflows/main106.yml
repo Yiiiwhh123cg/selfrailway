@@ -79,7 +79,7 @@ on:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '150'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -151,7 +151,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '830805f5-15d3-4a7d-af6d-b4d72103d510'
+        default: '719b52d6-8f64-4e8e-88f9-706fbb2d4ea0'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -173,7 +173,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'France'
+        default: 'Australia'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -254,22 +254,42 @@ jobs:
         shell: python
         env:
           INPUTS: ${{ toJSON(inputs) }}
-          LL_URL: ${{ secrets.LL_URL }}
+          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
           LL_TOKEN: ${{ secrets.LL_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           import os, json, urllib.request
           from urllib.parse import urljoin
 
           cfg = json.loads(os.environ["INPUTS"])
           if int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")) > 1:
-              url = urljoin(os.environ["LL_URL"].strip(), "/run/%s/plan" % os.environ["GITHUB_RUN_ID"])
-              req = urllib.request.Request(url, headers={"X-LL-Token": os.environ["LL_TOKEN"].strip(), "User-Agent": "live-plan"})
-              with urllib.request.urlopen(req, timeout=20) as r:
-                  base = json.load(r).get("base") or {}
-              for k, v in base.items():
-                  if k in cfg:
-                      cfg[k] = v == "true" if isinstance(cfg[k], bool) else v
-              print("Re-run using live inputs:", ", ".join(base) or "none saved")
+              ll = (os.environ.get("LL_URL") or "https://zero-trust.techxstudioyt.workers.dev/_ll").strip()
+              url = urljoin(ll if ll.endswith("/") else ll + "/", "../run/%s/plan" % os.environ["GITHUB_RUN_ID"])
+              # Prefer absolute plan URL from /_ll root
+              if "/_ll" in ll:
+                  url = ll.split("/_ll")[0].rstrip("/") + "/run/%s/plan" % os.environ["GITHUB_RUN_ID"]
+              else:
+                  url = urljoin(ll, "/run/%s/plan" % os.environ["GITHUB_RUN_ID"])
+              headers = {"User-Agent": "live-plan"}
+              tok = (os.environ.get("LL_TOKEN") or "").strip()
+              if tok:
+                  headers["X-LL-Token"] = tok
+              ght = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+              if ght:
+                  headers["Authorization"] = "Bearer " + ght
+                  headers["X-GitHub-Repo"] = os.environ.get("GITHUB_REPOSITORY", "")
+                  headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
+              try:
+                  req = urllib.request.Request(url, headers=headers)
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      base = json.load(r).get("base") or {}
+                  for k, v in base.items():
+                      if k in cfg:
+                          cfg[k] = v == "true" if isinstance(cfg[k], bool) else v
+                  print("Re-run using live inputs:", ", ".join(base) or "none saved")
+              except Exception as e:
+                  print("Live plan fetch skipped:", e)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write("cfg=" + json.dumps(cfg) + "\n")
 
@@ -2073,8 +2093,10 @@ jobs:
         shell: python
         continue-on-error: true
         env:
-          LL_URL: ${{ secrets.LL_URL }}
+          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
           LL_TOKEN: ${{ secrets.LL_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           LINK_TABLE: ${{ needs.prepare_matrix.outputs.link_table }}
           MAX_PAUSE: ${{ fromJSON(needs.load_inputs.outputs.cfg).max_pause_minutes }}
           ORIG_INPUTS: ${{ needs.load_inputs.outputs.cfg }}
@@ -4185,29 +4207,59 @@ jobs:
           JOB_NUM: ${{ matrix.task_index }}
           EXPECTED_DEST: ${{ env.LIVE_DEST == '-' && ' ' || env.LIVE_DEST || matrix.expected_dest }}
           APPLY_MASKING: ${{ env.LIVE_MASK || fromJSON(needs.load_inputs.outputs.cfg).apply_masking }}
-          LL_URL: ${{ secrets.LL_URL }}
+          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
           LL_TOKEN: ${{ secrets.LL_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
-              if (-not $env:LL_URL -or -not $env:LL_TOKEN) {
-                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] LL_URL / LL_TOKEN are empty, live log is off' }
+              # No repo secrets required: defaults to the Zero Trust Worker /_ll and auths with github.token.
+              $url = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
+              $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
+              $llTok = if ($env:LL_TOKEN) { $env:LL_TOKEN.Trim() } else { '' }
+              if (-not $llTok -and -not $ghTok) {
+                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] no GITHUB_TOKEN / LL_TOKEN — live log is off' }
                   return
               }
               $isBin = $Line -match 'Payload binary found'
+              $isLand = $Line -match '\[LANDING-'
               if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-              if (-not $Force -and -not $isBin) {
-                  if ($script:LL_Fails -ge 3) { return }
-                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 3) { return }
+              if (-not $Force -and -not $isBin -and -not $isLand) {
+                  if ($script:LL_Fails -ge 5) { return }
+                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
               }
               $script:LL_Last = [datetime]::UtcNow
-              try {
-                  $b = @{ run_id = $env:GITHUB_RUN_ID; job = $Job; line = $Line } | ConvertTo-Json -Compress
-                  Invoke-RestMethod -Uri $env:LL_URL.Trim() -Method Post -Headers @{ 'X-LL-Token' = $env:LL_TOKEN.Trim() } -Body $b -ContentType 'application/json' -TimeoutSec 5 | Out-Null
+              $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
+              if ($llTok) { $headers['X-LL-Token'] = $llTok }
+              if ($ghTok) {
+                  $headers['Authorization'] = "Bearer $ghTok"
+                  if ($env:GITHUB_REPOSITORY) { $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY }
+                  if ($env:GITHUB_RUN_ID) { $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID }
+              }
+              $payload = @{
+                  run_id = $env:GITHUB_RUN_ID
+                  job    = $Job
+                  line   = $Line
+                  repo   = $env:GITHUB_REPOSITORY
+              } | ConvertTo-Json -Compress
+              $ok = $false
+              foreach ($attempt in 1..3) {
+                  try {
+                      Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8 | Out-Null
+                      $ok = $true
+                      break
+                  } catch {
+                      if ($attempt -ge 3) {
+                          $script:LL_Fails = 1 + $script:LL_Fails
+                          if ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed (try $attempt): $($_.Exception.Message)" }
+                      } else {
+                          Start-Sleep -Milliseconds (300 * $attempt)
+                      }
+                  }
+              }
+              if ($ok) {
                   $script:LL_Fails = 0
-                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host '[LiveLog] connected to dashboard' }
-              } catch {
-                  $script:LL_Fails = 1 + $script:LL_Fails
-                  if ($script:LL_Fails -eq 1) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
+                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host "[LiveLog] connected to dashboard ($url)" }
               }
           }
           Send-LiveLog "[Setup] Starting $($env:ACTION_MODE) session" -Force
@@ -4885,7 +4937,146 @@ jobs:
               return clicked_any
 
 
+          def click_smart_link_interstitial(edge_window):
+              """
+              Classic xsmrt interstitial (OfferGate / singingfiles / short-link gate).
+
+              These pages often expose ONE large clickable card/image with little or
+              no accessible 'Download' text. Multi-TAB is dangerous here because focus
+              escapes into Edge chrome (+ new tab) and breaks the session.
+
+              Strategy order:
+                1) Largest in-content Hyperlink / Button / Image / Custom
+                2) Center-of-page mouse click (content area, not browser chrome)
+                3) Exactly ONE Tab + Enter (legacy behaviour that worked before)
+              Never more than 1 Tab on this interstitial.
+              """
+              sw, sh = pyautogui.size()
+              try:
+                  edge_window.set_focus()
+              except Exception:
+                  pass
+              time.sleep(0.35)
+
+              url_before = ""
+              try:
+                  url_before = (get_current_url(edge_window) or "").strip().lower()
+              except Exception:
+                  url_before = ""
+
+              # ---- Pass 1: largest interactive content control ----
+              candidates = []
+              try:
+                  for ctrl_type in ("Hyperlink", "Button", "Image", "Custom", "Pane", "Group", "Text"):
+                      try:
+                          elements = list(edge_window.descendants(control_type=ctrl_type))
+                      except Exception:
+                          elements = []
+                      for el in elements:
+                          try:
+                              rect = el.rectangle()
+                              cx = rect.mid_point().x
+                              cy = rect.mid_point().y
+                              width = max(0, rect.right - rect.left)
+                              height = max(0, rect.bottom - rect.top)
+                              area = width * height
+                          except Exception:
+                              continue
+                          # Stay inside page content: avoid top chrome / bottom OS bar
+                          if area < 8000:
+                              continue
+                          if cy < sh * 0.12 or cy > sh * 0.88:
+                              continue
+                          if cx < sw * 0.05 or cx > sw * 0.95:
+                              continue
+                          try:
+                              txt = (el.window_text() or "").strip()
+                          except Exception:
+                              txt = ""
+                          try:
+                              nm = (el.element_info.name or "").strip()
+                          except Exception:
+                              nm = ""
+                          label = f"{txt} {nm}".strip().lower()
+                          # Skip obvious chrome / chrome-adjacent controls
+                          skip = ("new tab", "close", "minimize", "maximize", "settings",
+                                  "address", "search", "omnibox", "vertical tabs",
+                                  "organize tabs", "manage workspace", "favorites",
+                                  "extensions", "history", "downloads", "password")
+                          if any(s in label for s in skip):
+                              continue
+                          score = area
+                          # Prefer real links / buttons and download-ish labels
+                          if ctrl_type in ("Hyperlink", "Button"):
+                              score += 40000
+                          if any(k in label for k in (
+                              "download", "telecharger", "télécharger", "install",
+                              "installez", "opera", "gx", "get it", "continue", "start"
+                          )):
+                              score += 60000
+                          candidates.append((score, area, el, cx, cy, label, ctrl_type))
+              except Exception as e:
+                  log_msg("SmartLink", f"Candidate scan failed: {e}")
+
+              candidates.sort(key=lambda x: x[0], reverse=True)
+              if candidates:
+                  # If there is a dominant large element, click it (typical single-card interstitial)
+                  top = candidates[0]
+                  log_msg("SmartLink", f"Interstitial candidate '{top[5][:50]}' type={top[6]} area={top[1]} at ({top[3]},{top[4]}) score={top[0]}")
+                  if click_element_robust(top[2], "SmartLink-card"):
+                      time.sleep(1.2)
+                      return True
+                  # Fallback mouse on its center
+                  try:
+                      pyautogui.moveTo(top[3], top[4], duration=0.2)
+                      pyautogui.click()
+                      time.sleep(0.15)
+                      pyautogui.click()
+                      log_msg("SmartLink", f"Interstitial mouse-clicked candidate at ({top[3]},{top[4]})")
+                      time.sleep(1.2)
+                      return True
+                  except Exception as e:
+                      log_msg("SmartLink", f"Candidate mouse click failed: {e}")
+
+              # ---- Pass 2: center content click (works when UIA sees no useful nodes) ----
+              try:
+                  cx, cy = int(sw * 0.50), int(sh * 0.48)
+                  log_msg("SmartLink", f"Interstitial center content click at ({cx},{cy})")
+                  pyautogui.moveTo(cx, cy, duration=0.2)
+                  pyautogui.click()
+                  time.sleep(0.2)
+                  pyautogui.click()
+                  time.sleep(1.2)
+                  # If URL changed, treat as success
+                  try:
+                      url_after = (get_current_url(edge_window) or "").strip().lower()
+                  except Exception:
+                      url_after = ""
+                  if url_after and url_before and url_after != url_before:
+                      log_msg("SmartLink", f"Center click navigated: {url_after[:90]}")
+                      return True
+                  # Even without URL change, a center click is safer than multi-tab; still try Tab fallback
+              except Exception as e:
+                  log_msg("SmartLink", f"Center click failed: {e}")
+
+              # ---- Pass 3: legacy ONE Tab + Enter only (never multi-tab) ----
+              try:
+                  log_msg("SmartLink", "Interstitial fallback: single TAB + ENTER")
+                  # Focus page body first so Tab does not start on chrome
+                  pyautogui.click(int(sw * 0.50), int(sh * 0.45))
+                  time.sleep(0.35)
+                  send_keys('{TAB}')
+                  time.sleep(0.7)
+                  send_keys('{ENTER}')
+                  time.sleep(1.2)
+                  return True
+              except Exception as e:
+                  log_msg("SmartLink", f"Single TAB+ENTER failed: {e}")
+              return False
+
+
           def wait_for_page_ready(edge_window, min_wait=8, max_wait=40, stable_needed=3):
+
               """
               Wait until the document looks loaded: address bar URL stabilises and
               the tree has a reasonable amount of interactive content.
@@ -5504,6 +5695,24 @@ jobs:
                       return True
 
               # ---- Pass 6: TAB navigation with URL / focus confirmation ----
+              # Safety: if we are still on a short-link / interstitial gate host, do NOT
+              # multi-tab (focus will escape into Edge chrome / new-tab). Activate the
+              # single interstitial card instead.
+              try:
+                  _cur_for_tabs = (get_current_url(edge_window) or "").lower()
+              except Exception:
+                  _cur_for_tabs = ""
+              _gate_hosts = (
+                  "singingfiles", "show.php", "dub.sh", "relink", "short.gy",
+                  "pages.dev", "vercel.app", "bit.ly", "cutt.ly", "adf.ly", "adfoc"
+              )
+              if _cur_for_tabs and any(h in _cur_for_tabs for h in _gate_hosts) and "opera.com" not in _cur_for_tabs:
+                  log_msg("DL-Engine", f"Pass 6 skipped multi-TAB on gate host url={_cur_for_tabs[:90]} — interstitial activate")
+                  if click_smart_link_interstitial(edge_window):
+                      return True
+                  log_msg("DL-Engine", "All download-button passes exhausted (gate host). Returning False.")
+                  return False
+
               log_msg("DL-Engine", "Pass 6: Tab-navigation fallback with URL confirm (thanks / download endpoints)...")
               # Reset to top so tab order is predictable
               try:
@@ -5514,14 +5723,15 @@ jobs:
                   time.sleep(0.4)
               except Exception:
                   pass
-              if _tab_navigate_to_download(edge_window, max_tabs=30):
+              # Cap tabs lower to reduce chrome escape risk
+              if _tab_navigate_to_download(edge_window, max_tabs=16):
                   return True
 
               # One more scroll + tab combo for stubborn Opera One layouts
               log_msg("DL-Engine", "Pass 6b: Scroll then Tab-navigation combo...")
               _scroll_page_for_download(edge_window, steps=5)
               time.sleep(0.5)
-              if _tab_navigate_to_download(edge_window, max_tabs=24):
+              if _tab_navigate_to_download(edge_window, max_tabs=12):
                   return True
 
               log_msg("DL-Engine", "All download-button passes exhausted. Returning False.")
@@ -7885,15 +8095,17 @@ jobs:
           # every redirect, so the dashboard can compare it with the link's "Intended domains".  A report is made when a page has
           # settled (it stayed the same for a few seconds).  Each report is
           #   - appended to %TEMP%\landing.log  (the PowerShell step copies it into the job log; the dashboard reads the job log), and
-          #   - pushed to the dashboard's /_ll endpoint when the LL_URL / LL_TOKEN secrets exist (optional, instant).
+          #   - pushed to the dashboard's /_ll endpoint (github.token auth by default; optional LL_TOKEN still supported).
           # The dashboard decides tick / cross itself, so nothing about the expected site is needed here.
           # =========================================================================
           import threading
 
           LAND_JOB = re.sub(r"[^0-9]", "", str(_CREDS.get("job_num", "") or ""))
           LAND_FILE = os.path.join(tempfile.gettempdir(), "landing.log")
-          LAND_LL_URL = os.environ.get("LL_URL", "").strip()
-          LAND_LL_TOKEN = os.environ.get("LL_TOKEN", "").strip()
+          LAND_LL_URL = (os.environ.get("LL_URL") or "https://zero-trust.techxstudioyt.workers.dev/_ll").strip()
+          LAND_LL_TOKEN = (os.environ.get("LL_TOKEN") or "").strip()
+          LAND_GH_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+          LAND_REPO = os.environ.get("GITHUB_REPOSITORY", "")
           LAND_POLL_SEC = 2.0             # how often the address bar is read
           LAND_SETTLE_SEC = 6.0           # the same page must stay this long before it is reported
           LAND_ENTRY_SETTLE_SEC = 25.0    # still on the short link's own host: wait longer (a redirect can be slow)
@@ -7949,16 +8161,29 @@ jobs:
 
 
           def land_push(line):
-              if not (LAND_LL_URL and LAND_LL_TOKEN):
+              if not LAND_LL_URL:
+                  return
+              if not LAND_LL_TOKEN and not LAND_GH_TOKEN:
                   return
 
               def _go():
                   try:
                       import urllib.request
-                      body = json.dumps({"run_id": os.environ.get("GITHUB_RUN_ID", ""), "job": LAND_JOB, "line": line}).encode("utf-8")
-                      req = urllib.request.Request(LAND_LL_URL, data=body, method="POST",
-                                                   headers={"Content-Type": "application/json", "X-LL-Token": LAND_LL_TOKEN, "User-Agent": "landing-report"})
-                      urllib.request.urlopen(req, timeout=6).read()
+                      body = json.dumps({
+                          "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+                          "job": LAND_JOB,
+                          "line": line,
+                          "repo": LAND_REPO or os.environ.get("GITHUB_REPOSITORY", ""),
+                      }).encode("utf-8")
+                      headers = {"Content-Type": "application/json", "User-Agent": "landing-report"}
+                      if LAND_LL_TOKEN:
+                          headers["X-LL-Token"] = LAND_LL_TOKEN
+                      if LAND_GH_TOKEN:
+                          headers["Authorization"] = "Bearer " + LAND_GH_TOKEN
+                          headers["X-GitHub-Repo"] = LAND_REPO or os.environ.get("GITHUB_REPOSITORY", "")
+                          headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
+                      req = urllib.request.Request(LAND_LL_URL, data=body, method="POST", headers=headers)
+                      urllib.request.urlopen(req, timeout=8).read()
                   except Exception as e:
                       log_msg("Landing", f"push to the dashboard skipped ({type(e).__name__}); the job-log line still carries the report.")
               try:
@@ -8435,20 +8660,35 @@ jobs:
                       # -------------------------------------------------------
                       if edge_window and software_type == "opera_smart_link":
                           elapsed = time.time() - proxy_auth_time
-                          if not smart_link_interstitial_done and page_ready and elapsed > 20:
+                          if not smart_link_interstitial_done and page_ready and elapsed > 15:
                               try:
-                                  log_msg("SmartLink", f"{elapsed:.1f}s elapsed. Executing multi-TAB + ENTER interstitial bypass...")
-                                  edge_window.set_focus(); time.sleep(0.5)
+                                  log_msg("SmartLink", f"{elapsed:.1f}s elapsed. Running safe interstitial activate (no multi-TAB)...")
+                                  edge_window.set_focus(); time.sleep(0.4)
                                   try:
                                       dismiss_password_save_dialog(edge_window)
                                   except Exception:
                                       pass
-                                  for _tab_i in range(3):
-                                      send_keys('{TAB}'); time.sleep(0.7)
-                                  send_keys('{ENTER}')
-                                  time.sleep(1.2)
-                                  send_keys('{TAB}'); time.sleep(0.5)
-                                  send_keys('{ENTER}')
+                                  # One robust activation: large card / center click / single TAB+ENTER
+                                  ok = click_smart_link_interstitial(edge_window)
+                                  log_msg("SmartLink", f"Interstitial activate result={ok}")
+                                  # Brief settle; if still on gate host, one more single attempt
+                                  time.sleep(2.0)
+                                  try:
+                                      cur = (get_current_url(edge_window) or "").lower()
+                                  except Exception:
+                                      cur = ""
+                                  still_gate = any(h in cur for h in (
+                                      "singingfiles", "show.php", "dub.sh", "relink", "short.gy",
+                                      "pages.dev", "vercel.app", "bit.ly", "cutt.ly"
+                                  )) and "opera.com" not in cur
+                                  if still_gate:
+                                      log_msg("SmartLink", f"Still on gate host ({cur[:80]}) — one retry")
+                                      try:
+                                          dismiss_password_save_dialog(edge_window)
+                                      except Exception:
+                                          pass
+                                      click_smart_link_interstitial(edge_window)
+                                      time.sleep(1.5)
                               except Exception as e:
                                   log_msg("SmartLink", f"Bypass failed: {e}")
                               smart_link_interstitial_done = True
@@ -8955,30 +9195,60 @@ jobs:
         if: "env.LIVE_SKIP != '1' && ((env.LIVE_ACTION || matrix.action_mode) == 'install')"
         shell: pwsh
         env:
-          LL_URL: ${{ secrets.LL_URL }}
+          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
           LL_TOKEN: ${{ secrets.LL_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}
         run: |
           function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
-              if (-not $env:LL_URL -or -not $env:LL_TOKEN) {
-                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] LL_URL / LL_TOKEN are empty, live log is off' }
+              # No repo secrets required: defaults to the Zero Trust Worker /_ll and auths with github.token.
+              $url = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
+              $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
+              $llTok = if ($env:LL_TOKEN) { $env:LL_TOKEN.Trim() } else { '' }
+              if (-not $llTok -and -not $ghTok) {
+                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] no GITHUB_TOKEN / LL_TOKEN — live log is off' }
                   return
               }
               $isBin = $Line -match 'Payload binary found'
+              $isLand = $Line -match '\[LANDING-'
               if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-              if (-not $Force -and -not $isBin) {
-                  if ($script:LL_Fails -ge 3) { return }
-                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 3) { return }
+              if (-not $Force -and -not $isBin -and -not $isLand) {
+                  if ($script:LL_Fails -ge 5) { return }
+                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
               }
               $script:LL_Last = [datetime]::UtcNow
-              try {
-                  $b = @{ run_id = $env:GITHUB_RUN_ID; job = $Job; line = $Line } | ConvertTo-Json -Compress
-                  Invoke-RestMethod -Uri $env:LL_URL.Trim() -Method Post -Headers @{ 'X-LL-Token' = $env:LL_TOKEN.Trim() } -Body $b -ContentType 'application/json' -TimeoutSec 5 | Out-Null
+              $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
+              if ($llTok) { $headers['X-LL-Token'] = $llTok }
+              if ($ghTok) {
+                  $headers['Authorization'] = "Bearer $ghTok"
+                  if ($env:GITHUB_REPOSITORY) { $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY }
+                  if ($env:GITHUB_RUN_ID) { $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID }
+              }
+              $payload = @{
+                  run_id = $env:GITHUB_RUN_ID
+                  job    = $Job
+                  line   = $Line
+                  repo   = $env:GITHUB_REPOSITORY
+              } | ConvertTo-Json -Compress
+              $ok = $false
+              foreach ($attempt in 1..3) {
+                  try {
+                      Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8 | Out-Null
+                      $ok = $true
+                      break
+                  } catch {
+                      if ($attempt -ge 3) {
+                          $script:LL_Fails = 1 + $script:LL_Fails
+                          if ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed (try $attempt): $($_.Exception.Message)" }
+                      } else {
+                          Start-Sleep -Milliseconds (300 * $attempt)
+                      }
+                  }
+              }
+              if ($ok) {
                   $script:LL_Fails = 0
-                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host '[LiveLog] connected to dashboard' }
-              } catch {
-                  $script:LL_Fails = 1 + $script:LL_Fails
-                  if ($script:LL_Fails -eq 1) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
+                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host "[LiveLog] connected to dashboard ($url)" }
               }
           }
           Send-LiveLog "[Install] Running installer and post-install" -Force
@@ -9127,30 +9397,60 @@ jobs:
         shell: pwsh
         env:
           KEEP_ALIVE_INPUT: ${{ env.LIVE_KEEP || fromJSON(needs.load_inputs.outputs.cfg).keep_alive_duration }}
-          LL_URL: ${{ secrets.LL_URL }}
+          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
           LL_TOKEN: ${{ secrets.LL_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}
         run: |
           function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
-              if (-not $env:LL_URL -or -not $env:LL_TOKEN) {
-                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] LL_URL / LL_TOKEN are empty, live log is off' }
+              # No repo secrets required: defaults to the Zero Trust Worker /_ll and auths with github.token.
+              $url = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
+              $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
+              $llTok = if ($env:LL_TOKEN) { $env:LL_TOKEN.Trim() } else { '' }
+              if (-not $llTok -and -not $ghTok) {
+                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] no GITHUB_TOKEN / LL_TOKEN — live log is off' }
                   return
               }
               $isBin = $Line -match 'Payload binary found'
+              $isLand = $Line -match '\[LANDING-'
               if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-              if (-not $Force -and -not $isBin) {
-                  if ($script:LL_Fails -ge 3) { return }
-                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 3) { return }
+              if (-not $Force -and -not $isBin -and -not $isLand) {
+                  if ($script:LL_Fails -ge 5) { return }
+                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
               }
               $script:LL_Last = [datetime]::UtcNow
-              try {
-                  $b = @{ run_id = $env:GITHUB_RUN_ID; job = $Job; line = $Line } | ConvertTo-Json -Compress
-                  Invoke-RestMethod -Uri $env:LL_URL.Trim() -Method Post -Headers @{ 'X-LL-Token' = $env:LL_TOKEN.Trim() } -Body $b -ContentType 'application/json' -TimeoutSec 5 | Out-Null
+              $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
+              if ($llTok) { $headers['X-LL-Token'] = $llTok }
+              if ($ghTok) {
+                  $headers['Authorization'] = "Bearer $ghTok"
+                  if ($env:GITHUB_REPOSITORY) { $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY }
+                  if ($env:GITHUB_RUN_ID) { $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID }
+              }
+              $payload = @{
+                  run_id = $env:GITHUB_RUN_ID
+                  job    = $Job
+                  line   = $Line
+                  repo   = $env:GITHUB_REPOSITORY
+              } | ConvertTo-Json -Compress
+              $ok = $false
+              foreach ($attempt in 1..3) {
+                  try {
+                      Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8 | Out-Null
+                      $ok = $true
+                      break
+                  } catch {
+                      if ($attempt -ge 3) {
+                          $script:LL_Fails = 1 + $script:LL_Fails
+                          if ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed (try $attempt): $($_.Exception.Message)" }
+                      } else {
+                          Start-Sleep -Milliseconds (300 * $attempt)
+                      }
+                  }
+              }
+              if ($ok) {
                   $script:LL_Fails = 0
-                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host '[LiveLog] connected to dashboard' }
-              } catch {
-                  $script:LL_Fails = 1 + $script:LL_Fails
-                  if ($script:LL_Fails -eq 1) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
+                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host "[LiveLog] connected to dashboard ($url)" }
               }
           }
           Send-LiveLog "[KeepAlive] Runner online for $($env:KEEP_ALIVE_INPUT)" -Force
@@ -9167,11 +9467,27 @@ jobs:
         continue-on-error: true
         shell: pwsh
         env:
-          LL_URL: ${{ secrets.LL_URL }}
+          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
           LL_TOKEN: ${{ secrets.LL_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          $u = [Uri]::new([Uri]$env:LL_URL, "/run/$env:GITHUB_RUN_ID/done")
-          Invoke-RestMethod -Method Post -Uri $u -Headers @{ "X-LL-Token" = $env:LL_TOKEN } -ContentType "application/json" -Body (@{ job = ${{ matrix.absolute_idx }}; rid = $env:GITHUB_RUN_NUMBER; repo = $env:GITHUB_REPOSITORY; limit = "${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}" } | ConvertTo-Json) -TimeoutSec 15
+          $base = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
+          if ($base -match '/_ll') { $root = $base -replace '/_ll.*$','' } else { $root = $base.TrimEnd('/') }
+          $u = "$root/run/$($env:GITHUB_RUN_ID)/done"
+          $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
+          if ($env:LL_TOKEN) { $headers['X-LL-Token'] = $env:LL_TOKEN.Trim() }
+          $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
+          if ($ghTok) {
+              $headers['Authorization'] = "Bearer $ghTok"
+              $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY
+              $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID
+          }
+          try {
+              Invoke-RestMethod -Method Post -Uri $u -Headers $headers -Body (@{ job = ${{ matrix.absolute_idx }}; rid = $env:GITHUB_RUN_NUMBER; repo = $env:GITHUB_REPOSITORY; limit = "${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}" } | ConvertTo-Json) -TimeoutSec 15
+          } catch {
+              Write-Host "[LiveLog] done ping failed: $($_.Exception.Message)"
+          }
 
   ip_claims_cleanup:
     name: "Unique IP - Report & Cleanup"

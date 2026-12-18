@@ -79,7 +79,7 @@ on:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '150'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -146,12 +146,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '830805f5-15d3-4a7d-af6d-b4d72103d510'
+        default: '719b52d6-8f64-4e8e-88f9-706fbb2d4ea0'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -173,7 +173,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'USA'
+        default: 'Australia'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -4590,6 +4590,20 @@ jobs:
               "continue to your file ->", "continue to your file →",
           ]
 
+          # Shown on AdFoc after a premature Continue click (timer replaces the button)
+          ADFX_UNLOCK_COUNTDOWN_KEYWORDS = [
+              "your file unlocks", "file unlocks in", "unlocks in",
+              "unlocks in 1", "unlocks in 2", "unlocks in 3", "unlocks in 4",
+              "unlocks in 5", "unlocks in 6", "unlocks in 7", "unlocks in 8",
+              "unlocks in 9", "unlocks in 10",
+              "please wait", "wait a few seconds", "seconds remaining",
+              "disponible dans", "disponible en", "freigeschaltet",
+          ]
+
+          ADFX_GATE_HOST_FRAGMENTS = [
+              "adfoc.us", "adfoc", "adf.ly", "j.gs", "q.gs", "bc.vc",
+          ]
+
           EXTENSION_INSTALL_KEYWORDS = [
               "add to chrome", "add to edge", "add to browser", "add extension",
               "add to opera", "add to firefox", "install extension",
@@ -5127,7 +5141,156 @@ jobs:
               return False
 
 
+          def _adfx_collect_page_text(edge_window, limit=150):
+              """Best-effort page text sample for countdown / CTA detection."""
+              snippets = []
+              try:
+                  for ctrl_type in ("Text", "Button", "Hyperlink", "Pane", "Custom"):
+                      try:
+                          nodes = list(edge_window.descendants(control_type=ctrl_type))[:80]
+                      except Exception:
+                          nodes = []
+                      for el in nodes:
+                          try:
+                              t = (el.window_text() or "").strip()
+                          except Exception:
+                              t = ""
+                          try:
+                              n = (el.element_info.name or "").strip()
+                          except Exception:
+                              n = ""
+                          for part in (t, n):
+                              if part and len(part) < 120:
+                                  snippets.append(part.lower())
+                          if len(snippets) >= limit:
+                              break
+                      if len(snippets) >= limit:
+                          break
+              except Exception:
+                  pass
+              return " ".join(snippets)
+
+
+          def adfx_has_unlock_countdown(edge_window):
+              """True when AdFoc shows 'your file unlocks in Xs' instead of Continue."""
+              try:
+                  blob = _adfx_collect_page_text(edge_window)
+              except Exception:
+                  blob = ""
+              if not blob:
+                  return False
+              if any(kw in blob for kw in ADFX_UNLOCK_COUNTDOWN_KEYWORDS):
+                  return True
+              # Regex-ish fallback for "unlocks in 3s" / "unlocks in 3 seconds"
+              import re as _re
+              if _re.search(r"unlocks?\s+in\s+\d+\s*(s|sec|secs|second|seconds)?", blob):
+                  return True
+              return False
+
+
+          def adfx_continue_button_visible(edge_window):
+              """True when a Continue-to-your-file style control is present again."""
+              try:
+                  for ctrl_type in ("Button", "Hyperlink", "Text", "Pane", "Custom"):
+                      for el in edge_window.descendants(control_type=ctrl_type):
+                          try:
+                              txt = (el.window_text() or "").strip().lower()
+                              nm  = (el.element_info.name or "").strip().lower()
+                          except Exception:
+                              continue
+                          combined = f"{txt} {nm}"
+                          if not combined.strip() or len(combined) > 80:
+                              continue
+                          if any(kw in combined for kw in CONTINUE_TO_FILE_KEYWORDS):
+                              return True
+              except Exception:
+                  pass
+              return False
+
+
+          def adfx_still_on_gate(edge_window):
+              """True if address bar still points at AdFoc / similar gate."""
+              try:
+                  url = (get_current_url(edge_window) or "").strip().lower()
+              except Exception:
+                  url = ""
+              if url and any(h in url for h in ADFX_GATE_HOST_FRAGMENTS):
+                  return True
+              # URL unreadable — treat presence of unlock text or continue CTA as still on gate
+              try:
+                  blob = _adfx_collect_page_text(edge_window, limit=60)
+                  if any(kw in blob for kw in ADFX_UNLOCK_COUNTDOWN_KEYWORDS):
+                      return True
+                  if any(kw in blob for kw in CONTINUE_TO_FILE_KEYWORDS):
+                      return True
+              except Exception:
+                  pass
+              return False
+
+
+          def activate_adfx_continue_with_retries(edge_window, max_attempts=6):
+              """
+              Click 'Continue to your file', then verify we left the gate.
+              If AdFoc shows 'your file unlocks in Xs', wait for the timer and
+              re-click Continue when the button returns.
+              Returns True only after we appear to have left the gate page.
+              """
+              for attempt in range(1, max_attempts + 1):
+                  try:
+                      dismiss_password_save_dialog(edge_window)
+                  except Exception:
+                      pass
+
+                  log_msg("AdfxContinue", f"Attempt {attempt}/{max_attempts}: clicking Continue to your file")
+                  clicked = click_continue_to_your_file(edge_window)
+                  log_msg("AdfxContinue", f"Click result={clicked}")
+
+                  # Give the page a moment to either navigate or swap CTA -> countdown
+                  time.sleep(2.5)
+
+                  # Case A: unlock countdown appeared — wait it out, then retry
+                  if adfx_has_unlock_countdown(edge_window):
+                      log_msg("AdfxContinue", "Unlock countdown detected — waiting 8-11s for Continue to return")
+                      # Poll up to ~12s for countdown to clear / Continue to reappear
+                      waited = 0
+                      while waited < 12:
+                          time.sleep(1.0)
+                          waited += 1
+                          if adfx_continue_button_visible(edge_window) and not adfx_has_unlock_countdown(edge_window):
+                              log_msg("AdfxContinue", f"Continue button visible again after {waited}s")
+                              break
+                          if not adfx_still_on_gate(edge_window):
+                              log_msg("AdfxContinue", f"Left gate during countdown wait ({waited}s)")
+                              return True
+                      # Small extra settle then loop to click again
+                      time.sleep(1.0)
+                      continue
+
+                  # Case B: still on gate but Continue is back / click missed — retry soon
+                  if adfx_still_on_gate(edge_window):
+                      if adfx_continue_button_visible(edge_window):
+                          log_msg("AdfxContinue", "Still on gate with Continue visible — retrying shortly")
+                          time.sleep(2.0)
+                          continue
+                      # No continue text and no countdown — brief wait then retry
+                      log_msg("AdfxContinue", "Still on gate host, no clear CTA — brief wait then retry")
+                      time.sleep(3.0)
+                      continue
+
+                  # Case C: left the gate — success
+                  log_msg("AdfxContinue", f"Successfully left gate after attempt {attempt}")
+                  return True
+
+              # Final check
+              if not adfx_still_on_gate(edge_window):
+                  log_msg("AdfxContinue", "Left gate after final attempt")
+                  return True
+              log_msg("AdfxContinue", f"Failed to leave gate after {max_attempts} attempts")
+              return False
+
+
           def click_continue_to_your_file(edge_window):
+
               """
               AdFoc / adfxsmrt interstitial: click 'Continue to your file' (bottom-right).
               Strategies: keyword UIA click -> size/position heuristic -> Tab x3 + Enter.
@@ -5150,6 +5313,11 @@ jobs:
                               continue
                           combined = f"{txt} {nm}".lower()
                           if not combined.strip() or len(combined) > 80:
+                              continue
+                          # Never treat the unlock timer label as the Continue button
+                          if any(kw in combined for kw in ADFX_UNLOCK_COUNTDOWN_KEYWORDS):
+                              continue
+                          if "unlocks in" in combined:
                               continue
                           if any(kw in combined for kw in CONTINUE_TO_FILE_KEYWORDS):
                               log_msg("AdfxContinue", f"Keyword match '{combined[:60]}' ({ctrl_type})")
@@ -8321,6 +8489,7 @@ jobs:
 
               # adfxsmrt (AdFoc-style) interstitial state
               adfx_continue_clicked = False
+              adfx_continue_attempts = 0
               adfx_interstitial_dl_clicked = False
               adfx_secondary_dl_attempted = False
               extension_cta_clicked = False
@@ -8589,19 +8758,20 @@ jobs:
 
                           if action_mode in ("click", "surf"):
                               if not adfx_continue_clicked:
-                                  log_msg("Adfx", f"{since_ready:.1f}s after ready — clicking Continue to your file")
+                                  log_msg("Adfx", f"{since_ready:.1f}s after ready — Continue-to-file with unlock-timer retries")
                                   try:
                                       dismiss_password_save_dialog(edge_window)
                                   except Exception:
                                       pass
-                                  if click_continue_to_your_file(edge_window):
+                                  # Handles: click -> optional "your file unlocks in Xs" -> wait -> re-click Continue
+                                  if activate_adfx_continue_with_retries(edge_window, max_attempts=6):
                                       adfx_continue_clicked = True
                                       smart_link_interstitial_done = True
                                       smart_link_interstitial_time = time.time()
                                       proxy_auth_time = time.time()
-                                      log_msg("Adfx", "Continue to your file activated")
+                                      log_msg("Adfx", "Continue to your file succeeded (left gate / unlocked)")
                                   else:
-                                      log_msg("Adfx", "Continue click failed — will retry")
+                                      log_msg("Adfx", "Continue flow incomplete — will retry on next loop")
                                       time.sleep(2)
                                       continue
 

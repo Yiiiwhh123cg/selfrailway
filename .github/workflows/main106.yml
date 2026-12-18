@@ -1159,51 +1159,31 @@ jobs:
           python3 -m pip install --quiet "requests[socks]" urllib3 || true
           cat > gen_chunk.py <<'GEN_PY_EOF'
           import os, sys, json, re, time, random, string, glob, datetime, subprocess
-
           try:
               import requests, urllib3
           except ImportError:
               subprocess.check_call([sys.executable, "-m", "pip", "install", "requests[socks]", "urllib3", "--quiet"])
               import requests, urllib3
           urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-
           def say(m=""):
               print(m, flush=True)
-
-
           def group(t):
               print("::group::" + t, flush=True)
-
-
           def endgroup():
               print("::endgroup::", flush=True)
-
-
           def geti(k, d=0):
               try:
                   return int(os.environ.get(k, str(d)))
               except Exception:
                   return d
-
-
           def bar(done, total, width=30):
               pct = (done / total * 100.0) if total else 0.0
               filled = int(width * min(done, total) / total) if total else 0
               return "[" + "#" * filled + "-" * (width - filled) + f"] {pct:5.1f}%"
-
-
           def rand_letters(n=6):
               return "".join(random.choices(string.ascii_lowercase, k=n))
-
-
           def now_iso():
               return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-          # ----------------------------------------------------------------------------
-          # Config
-          # ----------------------------------------------------------------------------
           CHUNK_IDX = geti("CHUNK_IDX")
           TASKS_TOTAL = geti("TASKS_TOTAL")
           POOL_TOTAL = geti("POOL_TOTAL")
@@ -1221,7 +1201,6 @@ jobs:
           PRIOR_DIR = os.environ.get("PRIOR_DIR", ".")
           IS_INITIAL = CHUNK_IDX == 0
           TAG = "INITIAL 5%" if IS_INITIAL else f"CHUNK {CHUNK_IDX}/{CHUNKS_TOTAL - 1}"
-
           proxy_input = os.environ.get("API_KEY_INPUT", "").strip()
           country_input = os.environ.get("COUNTRY", "USA")
           fallback_input = os.environ.get("FALLBACK_COUNTRY", "No Fallback")
@@ -1234,7 +1213,6 @@ jobs:
           mobile = proxy_type == "Mobile"
           is_dc = proxy_type == "Datacenter"
           sticky = os.environ.get("STICKY", "false").lower() == "true"
-
           country_map = {
               "USA": "us", "UK": "gb", "Canada": "ca", "Australia": "au", "Germany": "de", "France": "fr",
               "Brazil": "br", "Mexico": "mx", "Spain": "es", "Vietnam": "vn", "Switzerland": "ch",
@@ -1245,15 +1223,11 @@ jobs:
           skip_country_check = geo_manual or no_verify
           cc_primary = "US" if geo_manual else country_map.get(country_input, "us").upper()
           cc_fallback = None if geo_manual or fallback_input == "No Fallback" else country_map.get(fallback_input, "us").upper()
-
-
           def country_code_to_locale(cc):
               _m = {"US": "en-US", "GB": "en-GB", "CA": "en-CA", "AU": "en-AU", "DE": "de-DE",
                     "FR": "fr-FR", "BR": "pt-BR", "MX": "es-MX", "ES": "es-ES", "VN": "vi-VN",
                     "CH": "de-CH", "ID": "id-ID", "IT": "it-IT", "NL": "nl-NL", "PL": "pl-PL"}
               return _m.get(cc.upper(), "en-US")
-
-
           def country_code_to_keyboard(cc):
               _m = {"US": "0409:00000409", "GB": "0809:00000809", "CA": "1009:00000409",
                     "AU": "0C09:00000409", "DE": "0407:00000407", "FR": "040C:0000040C",
@@ -1261,8 +1235,6 @@ jobs:
                     "VN": "042A:0000042A", "CH": "0807:00000807", "ID": "0421:00000409",
                     "IT": "0410:00000410", "NL": "0413:00020409", "PL": "0415:00000415"}
               return _m.get(cc.upper(), "0409:00000409")
-
-
           def tz_to_windows_tz(iana_tz):
               _m = {"America/New_York": "Eastern Standard Time", "America/Chicago": "Central Standard Time",
                     "America/Denver": "Mountain Standard Time", "America/Phoenix": "US Mountain Standard Time",
@@ -1276,11 +1248,6 @@ jobs:
                     "Asia/Ho_Chi_Minh": "SE Asia Standard Time", "Europe/Zurich": "W. Europe Standard Time",
                     "Asia/Jakarta": "SE Asia Standard Time", "Australia/Sydney": "AUS Eastern Standard Time"}
               return _m.get(iana_tz, "UTC")
-
-
-          # ----------------------------------------------------------------------------
-          # Banner + plan
-          # ----------------------------------------------------------------------------
           prior_count, prior_chunks = 0, 0
           for fp in glob.glob(os.path.join(PRIOR_DIR, "**", "proxy_chunk_*.json"), recursive=True):
               try:
@@ -1292,7 +1259,6 @@ jobs:
                   prior_chunks += 1
               except Exception:
                   pass
-
           say("=" * 72)
           say(f" PROXY POOL GENERATION  |  {TAG}")
           say("=" * 72)
@@ -1304,15 +1270,10 @@ jobs:
           say(f"[Pool] Country                : {cc_primary} | Fallback: {cc_fallback or 'none'} | Type: {proxy_type} | Sticky: {sticky}")
           say(f"[Pool] Naming format          : <number>-<COUNTRY>-<6 random letters>   e.g. {START_SEQ}-{cc_primary}-{rand_letters()}")
           say("")
-
-          # ----------------------------------------------------------------------------
-          # Key / proxy parsing
-          # ----------------------------------------------------------------------------
           SCRAPEOPS_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
           REDSCRAPE_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
           GOLOGIN_RE = re.compile(r"^ey[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
           FLOPPY_RE = re.compile(r"^[A-Za-z0-9_]{30,80}$")
-
           gologin_keys, bytesflow_proxies, scrapeops_keys, manual_proxies = [], [], [], []
           other_keys = 0
           for item in proxy_input.split():
@@ -1331,9 +1292,6 @@ jobs:
                   other_keys += 1
               elif (":" in item or "@" in item or "://" in item or "." in item) and len(item) > 5:
                   manual_proxies.append(item)
-
-
-
           def _normalise_ipv6_host(h):
               """Return IPv6 addresses bracket-enclosed for use in URLs/proxy args."""
               h = h.strip()
@@ -1342,7 +1300,6 @@ jobs:
               if ":" in h and not h.startswith("["):
                   return f"[{h}]"
               return h
-
           def parse_generic_proxy(proxy_str):
               original = proxy_str.strip()
               if not original:
@@ -1352,8 +1309,6 @@ jobs:
                   protocol, rest = rest.split("://", 1)
                   if protocol.lower() == "geolocation":
                       protocol = "http"
-
-              # --- IPv6 patterns (must be tried BEFORE generic patterns) ---
               m = re.search(r"([^:@\s]+):([^:@\s]+)@(\[[^\]]+\]):(\d+)", rest)
               if m:
                   u, p, h, pt = m.groups()
@@ -1374,53 +1329,38 @@ jobs:
               if m:
                   h, pt = m.groups()
                   return {"username": "", "password": "", "host": f"[{h}]", "port": int(pt)}
-
-              # --- IPv4 / hostname patterns ---
-              # user:pass@host:port
               m = re.search(r"([^:@\s]+):([^:@\s]+)@([^:@\s]+):(\d+)", rest)
               if m:
                   u, p, h, pt = m.groups()
                   return {"username": u, "password": p, "host": h, "port": int(pt)}
-              # host:port:user:pass
               m = re.search(r"^([^:@\s]+):(\d+):([^:@\s]+):([^:@\s]+)", rest)
               if m:
                   h, pt, u, p = m.groups()
                   return {"username": u, "password": p, "host": h, "port": int(pt)}
-              # user:pass:host:port
               m = re.search(r"^([^:@\s]+):([^:@\s]+):([^:@\s]+):(\d+)", rest)
               if m:
                   u, p, h, pt = m.groups()
                   return {"username": u, "password": p, "host": h, "port": int(pt)}
-              # host:port@user:pass   (from image)
               m = re.search(r"^([^:@\s]+):(\d+)@([^:@\s]+):([^:@\s]+)", rest)
               if m:
                   h, pt, u, p = m.groups()
                   return {"username": u, "password": p, "host": h, "port": int(pt)}
-              # user@host:port  (password empty)
               m = re.search(r"^([^:@\s]+)@([^:@\s]+):(\d+)$", rest)
               if m:
                   u, h, pt = m.groups()
                   return {"username": u, "password": "", "host": h, "port": int(pt)}
-              # host:port:user  (password empty)
               m = re.search(r"^([^:@\s]+):(\d+):([^:@\s]+)$", rest)
               if m:
                   h, pt, u = m.groups()
                   return {"username": u, "password": "", "host": h, "port": int(pt)}
-              # host:port
               m = re.search(r"^([^:@\s]+):(\d+)$", rest)
               if m:
                   h, pt = m.groups()
                   return {"username": "", "password": "", "host": h, "port": int(pt)}
               return None
-
-
-          # ----------------------------------------------------------------------------
-          # Validation (HTTP only - the device Edge launcher consumes http://host:port)
-          # ----------------------------------------------------------------------------
           def validate_proxy(pinfo):
               """Validate proxy and detect which scheme Edge can use (http vs socks5).
               Mobile/residential providers often expose SOCKS5; forcing http:// causes ERR_NO_SUPPORTED_PROXIES in Edge."""
-              # Manual no verify: skip all network/IP/country checks, accept parsed proxy as-is
               if (os.environ.get("PROXY_TYPE", "") or "").strip().lower() == "manual no verify":
                   return {
                       "ok": True,
@@ -1441,9 +1381,7 @@ jobs:
               ]
               auth = f"{pinfo['username']}:{pinfo['password']}@" if pinfo.get("username") else ""
               host, port = pinfo["host"], pinfo["port"]
-              # Prefer scheme hint from provider if present
               hinted = (pinfo.get("scheme") or pinfo.get("mode") or pinfo.get("protocol") or "").lower()
-              # Detect IPv6 host — IPv6 residential proxies (e.g. SerpProxies) use HTTP CONNECT
               _is_ipv6_host = pinfo.get("host", "").startswith("[") or (
                   ":" in str(pinfo.get("host", "")) and not str(pinfo.get("host", "")).startswith("["))
               schemes = []
@@ -1452,14 +1390,12 @@ jobs:
               elif hinted in ("http", "https"):
                   schemes = ["http", "socks5"]
               else:
-                  # IPv6 residential always try http first (they use HTTP CONNECT tunnelling)
                   if _is_ipv6_host:
                       schemes = ["http", "socks5"]
                   elif mobile:
                       schemes = ["socks5", "http"]
                   else:
                       schemes = ["http", "socks5"]
-
               for scheme in schemes:
                   if scheme == "socks5":
                       proxy_url = f"socks5://{auth}{host}:{port}"
@@ -1493,15 +1429,8 @@ jobs:
                       except Exception as e:
                           say(f"      - {name} ({scheme}) failed: {type(e).__name__}")
               return None
-
-
-          # ----------------------------------------------------------------------------
-          # Providers: each returns (pinfo | None, error_text)
-          # ----------------------------------------------------------------------------
           GOLOGIN_API = "https://api.gologin.com"
           _logged_gologin_shape = {"done": False}
-
-
           def make_gologin(seq, cc, name, tries):
               """Create a GoLogin *profile* first, then attach a high-quality
               Gologin proxy to that profile and extract the credentials.
@@ -1510,8 +1439,6 @@ jobs:
               key = gologin_keys[(seq // 15 + tries) % len(gologin_keys)]
               hdrs = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
               say(f"      - GoLogin API key ...{key[-6:]} -> PROFILE-based proxy '{name}' (country={cc}, type={proxy_type})")
-
-              # 1) Create a lightweight browser profile
               profile_id = None
               try:
                   pr = requests.post(
@@ -1533,8 +1460,6 @@ jobs:
                   say(f"      - Profile created: {profile_id} (name='{name}')")
               except Exception as e:
                   return None, f"profile create error {type(e).__name__}: {e}"
-
-              # 2) Attach a Gologin high-quality proxy to the profile
               try:
                   body = {
                       "countryCode": cc.lower(),
@@ -1551,19 +1476,15 @@ jobs:
                   )
               except Exception as e:
                   return None, f"proxy-attach request error {type(e).__name__}: {e}"
-
               if r.status_code == 429:
                   say("      - GoLogin rate limit (429) on proxy attach -> backing off 12s")
                   time.sleep(12)
                   return None, "rate limited (429) on proxy attach"
               if r.status_code not in (200, 201):
-                  # still try to read credentials from the profile in case partial success
                   say(f"      - proxy-attach HTTP {r.status_code}: {r.text[:140]} (will try to read profile anyway)")
-
-              # 3) Read the profile to obtain the actual proxy credentials
               host = port = user = pwd = pid = None
               try:
-                  time.sleep(0.8)  # brief settle
+                  time.sleep(0.8)
                   gr = requests.get(
                       f"{GOLOGIN_API}/browser/{profile_id}",
                       headers=hdrs,
@@ -1571,7 +1492,6 @@ jobs:
                   )
                   if gr.status_code == 200:
                       g = gr.json()
-                      # Prefer the structured proxy object
                       px = g.get("proxy") or {}
                       gologin_scheme = ""
                       if isinstance(px, dict) and px.get("host"):
@@ -1585,10 +1505,8 @@ jobs:
                               gologin_scheme = "socks5"
                           elif _mode in ("http", "https"):
                               gologin_scheme = "http"
-                      # Fallback: autoProxy* fields used by Gologin built-in proxies
                       if not host:
                           auto = g.get("autoProxyServer") or ""
-                          # formats seen: http://user:pass@host:port  OR  host:port
                           if "://" in auto:
                               auto = auto.split("://", 1)[-1]
                           if "@" in auto:
@@ -1613,8 +1531,6 @@ jobs:
                           _logged_gologin_shape["done"] = True
               except Exception as e:
                   say(f"      - profile GET error: {type(e).__name__}: {e}")
-
-              # 4) Last-resort: parse the mobile-proxy response itself
               if not host:
                   try:
                       d = r.json() if r is not None else {}
@@ -1625,16 +1541,12 @@ jobs:
                       pid  = d.get("id") or d.get("_id") or d.get("proxyId") or ""
                   except Exception:
                       pass
-
               if not host:
                   return None, f"could not extract proxy credentials from profile {profile_id}"
-
               try:
                   port = int(port)
               except Exception:
                   port = 8080
-
-              # Prefer explicit mode from API; Mobile defaults toward socks5 if unknown
               _sch = locals().get("gologin_scheme") or ""
               if not _sch:
                   _sch = "socks5" if mobile else "http"
@@ -1648,8 +1560,6 @@ jobs:
                   "gologin_id": pid or "",
                   "gologin_profile_id": profile_id,
               }, ""
-
-
           def make_bytesflow(seq, cc, name, tries):
               base = parse_generic_proxy(bytesflow_proxies[tries % len(bytesflow_proxies)])
               if not base or not base.get("username"):
@@ -1658,8 +1568,6 @@ jobs:
               base_user = m.group(1) if m else base["username"].split("-")[0]
               user = "-".join([f"u-{base_user}", f"loc-{cc}", "t-10", f"s-{rand_letters(8)}"])
               return {"username": user, "password": base["password"], "host": base["host"], "port": base["port"]}, ""
-
-
           def make_scrapeops(seq, cc, name, tries):
               key = scrapeops_keys[(seq // 15 + tries) % len(scrapeops_keys)]
               user = f"scrapeops.country={cc.lower()}"
@@ -1667,25 +1575,19 @@ jobs:
                   user += ".mobile=true"
               elif proxy_type == "Datacenter":
                   user += ".datacenter=true"
-              # Residential = default (no extra flag)
               if sticky:
                   user += f".sticky_session=p{seq}{rand_letters(4)}"
               host = "residential-proxy.scrapeops.io"
               return {"username": user, "password": key, "host": host, "port": 8181}, ""
-
-
           def make_manual(seq, cc, name, tries):
               p = parse_generic_proxy(manual_proxies[(seq - 1 + tries) % len(manual_proxies)])
               if not p:
                   return None, "could not parse manual proxy string"
               return p, ""
-
-
           if geo_manual:
-              # Manual geo: only the proxy strings you typed are used, never API-key generation
               manual_proxies = manual_proxies + bytesflow_proxies
               gologin_keys, bytesflow_proxies, scrapeops_keys = [], [], []
-          providers = []  # (label, fn, lenient_country_when_no_fallback)
+          providers = []
           if gologin_keys:
               providers.append(("gologin", make_gologin, True))
           if bytesflow_proxies:
@@ -1694,11 +1596,9 @@ jobs:
               providers.append(("scrapeops", make_scrapeops, False))
           if manual_proxies:
               providers.append(("manual", make_manual, True))
-
           say(f"[Pool] Providers detected      : " + (", ".join(p[0] for p in providers) if providers else "NONE"))
           if other_keys:
               say(f"[Pool] NOTE: {other_keys} key(s) of types not supported by the pool (Redscrape/FloppyData) are ignored here; devices handle them on-demand.")
-
           collected = []
           failures = []
           started = time.time()
@@ -1708,7 +1608,6 @@ jobs:
           consec = 0
           seq_fail = 0
           prov_idx = 0
-
           if not providers:
               say("::error title=Proxy Pool::No supported proxy provider/API key found in the input. Devices will fall back to on-demand generation.")
           elif COUNT <= 0:
@@ -1739,9 +1638,7 @@ jobs:
                           if label == "gologin":
                               say(f"      - NOTE: proxy '{name}' exists in GoLogin dashboard but failed validation (not deleted).")
                   endgroup()
-
                   if pinfo and res and res.get("no_verify"):
-                      # nothing is probed, so take the country from the selection (or from the proxy string when geo is Manual)
                       hint = re.search(r"(?:country|geo|loc|cc)[=_\-]([a-z]{2})(?![a-z])", pinfo.get("username", ""), re.I)
                       cc = (hint.group(1).upper() if hint else "US") if geo_manual else expected
                       cc = "GB" if cc == "UK" else cc
@@ -1760,7 +1657,6 @@ jobs:
                           "username": pinfo.get("username", ""), "password": pinfo.get("password", ""),
                           "scheme": scheme,
                           "server": f"{pinfo['host']}:{pinfo['port']}",
-                          # NEVER embed user:pass here — Edge --proxy-server rejects credentials and throws ERR_NO_SUPPORTED_PROXIES
                           "server_with_proto": f"{scheme}://{pinfo['host']}:{pinfo['port']}",
                           "proxy_type_label": label, "working": True,
                           "country_code": res["cc"], "country_name": res["cc"], "ip": res["ip"],
@@ -1790,10 +1686,6 @@ jobs:
                               say(f"::warning title=Proxy Pool {TAG}::Stopping early after {consec} consecutive failures (quota/limit?). Generated {len(collected)}/{COUNT}.")
                               break
                   time.sleep(0.7)
-
-          # ----------------------------------------------------------------------------
-          # Output
-          # ----------------------------------------------------------------------------
           elapsed = int(time.time() - started)
           total_after = prior_count + len(collected)
           payload = {
@@ -1803,7 +1695,6 @@ jobs:
           }
           with open(OUT_FILE, "w", encoding="utf-8") as fh:
               json.dump(payload, fh, indent=2)
-
           say("")
           say("=" * 72)
           say(f" {TAG} COMPLETE in {elapsed}s")
@@ -1817,7 +1708,6 @@ jobs:
               say("       " + ", ".join(p["name"] for p in collected))
           if len(collected) < COUNT:
               say(f"::warning title=Proxy Pool {TAG}::Only {len(collected)}/{COUNT} proxies generated. Devices needing the missing numbers fall back to API-key generation.")
-
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
@@ -1835,11 +1725,9 @@ jobs:
                       for f_ in failures[:50]:
                           fh.write(f"- #{f_['seq']} `{f_['name']}`: {f_['reason']}\n")
                       fh.write("\n</details>\n")
-
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write(f"generated={len(collected)}\n")
               fh.write(f"pool_now={total_after}\n")
-
           if len(collected) == 0 and COUNT > 0:
               say(f"::error title=Proxy Pool {TAG}::Zero proxies generated for this chunk.")
               sys.exit(1)
@@ -1847,21 +1735,21 @@ jobs:
           cat > report_pool.py <<'REPORT_PY_EOF'
           import os, json, glob
           from collections import Counter
-
-
+          
+          
           def geti(k, d=0):
               try:
                   return int(os.environ.get(k, str(d)))
               except Exception:
                   return d
-
-
+          
+          
           POOL_TOTAL = geti("POOL_TOTAL")
           TASKS_TOTAL = geti("TASKS_TOTAL")
           INITIAL = geti("INITIAL_TARGET")
           EXTRA_PCT = geti("EXTRA_PCT")
           CHUNKS = geti("CHUNK_COUNT") + 1
-
+          
           chunks, proxies = [], []
           for fp in sorted(glob.glob("**/proxy_chunk_*.json", recursive=True)):
               try:
@@ -1871,11 +1759,11 @@ jobs:
                   proxies.extend(d.get("proxies", []))
               except Exception as e:
                   print(f"[Report] could not read {fp}: {e}")
-
+          
           seqs = {p["seq"] for p in proxies}
           missing = [s for s in range(1, POOL_TOTAL + 1) if s not in seqs]
-
-
+          
+          
           def ranges(nums):
               out, start, prev = [], None, None
               for n in nums:
@@ -1889,13 +1777,13 @@ jobs:
               if start is not None:
                   out.append((start, prev))
               return ", ".join(f"#{a}" if a == b else f"#{a}-#{b}" for a, b in out)
-
-
+          
+          
           total = len(proxies)
           pct = (total / POOL_TOTAL * 100.0) if POOL_TOTAL else 0.0
           countries = Counter(p.get("country_code", "?") for p in proxies)
           sources = Counter(p.get("source", "?") for p in proxies)
-
+          
           lines = []
           lines.append("# Proxy Pool - Final Report\n")
           lines.append(f"| Metric | Value |\n|---|---|")
@@ -1920,14 +1808,14 @@ jobs:
           lines.append("These proxies are never deleted by this workflow.\n")
           names = [p["name"] for p in sorted(proxies, key=lambda x: x["seq"])]
           lines.append("```\n" + "\n".join(names) + "\n```" if names else "_none_")
-
+          
           report = "\n".join(lines)
           print(report)
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write(report + "\n")
-
+          
           if missing:
               print(f"::warning title=Proxy Pool::{len(missing)} proxy number(s) missing: {ranges(missing)}")
           print(f"::notice title=Proxy Pool::{total}/{POOL_TOTAL} generated ({pct:.1f}%)")
@@ -4376,13 +4264,10 @@ jobs:
           from pywinauto import Desktop
           import pyautogui
           from pywinauto.keyboard import send_keys
-
           pyautogui.FAILSAFE = False
-
           def log_msg(tag, msg):
               t = time.strftime('%H:%M:%S')
               print(f"[{t}][{tag}] {msg}", flush=True)
-
           _CRED_FILE = os.path.join(tempfile.gettempdir(), "proxy_creds.json")
           _CREDS = {}
           try:
@@ -4393,14 +4278,12 @@ jobs:
                       f"Server={_CREDS.get('proxy_server','?')}")
           except Exception as _e:
               log_msg("ProxyCreds", f"WARNING: Could not load credential file: {_e}")
-
           PROXY_USER   = _CREDS.get("proxy_user",   "")
           PROXY_PASS   = _CREDS.get("proxy_pass",   "")
           PROXY_SERVER = _CREDS.get("proxy_server", "")
           PROXY_TYPE   = _CREDS.get("proxy_type",   "none")
           USE_PROXY    = str(_CREDS.get("use_proxy", False)).lower() in ("true", "1", "yes")
           SOFTWARE_TYPE_FROM_CREDS = _CREDS.get("software_type", "")
-
           TARGET_URL    = _CREDS.get("target_url", "")
           EDGE_EXE      = _CREDS.get("edge_exe", "")
           LANG_CODE     = _CREDS.get("lang_code", "en-US")
@@ -4408,17 +4291,15 @@ jobs:
           APPLY_MASKING = _CREDS.get("apply_masking", True)
           TZ_IANA       = _CREDS.get("tz_iana", "UTC")
           PROFILE_TAG_PARAM = _CREDS.get("profile_tag", "P1")
-          POST_BEHAVIOR = _CREDS.get("post_behavior", "none")   # none | scroll | surf
+          POST_BEHAVIOR = _CREDS.get("post_behavior", "none")
           EXPECTED_DEST = [x.strip().lower() for x in str(_CREDS.get("expected_dest", "")).split(",") if x.strip()]
           JOB_NUM = str(_CREDS.get("job_num", ""))
-
           DOWNLOAD_DONE_TITLES = [
               "Thanks for downloading Opera", "Thanks for downloadin",
               "Download | Thanks", "sudetyj", "clickWorker",
               "GET READY TO PLAY", "ready to install",
               "thanks for downloading", "thank you for downloading",
           ]
-
           INTERFERENCE_TITLES = [
               "Settings", "Windows Settings", "Default apps", "System Settings",
               "Choose an app", "How do you want to open", "Open with",
@@ -4427,13 +4308,11 @@ jobs:
               "PowerShell", "Console Host", "Windows Terminal",
               "User Account Control",
           ]
-
           INTERFERENCE_SUBSTRINGS = [
               "default apps", "choose a default", "set as default",
               "open with", "how do you want to open",
               "administrator: c:\\", "user account control",
           ]
-
           COOKIE_CONSENT_KEYWORDS = [
               "accept all", "accept cookies", "allow all", "accept selection",
               "i accept", "agree", "i agree", "ok", "accept",
@@ -4447,7 +4326,6 @@ jobs:
               "chap nhan tat ca", "chap nhan", "dong y",
               "terima semua", "terima", "setuju",
           ]
-
           OPERA_NEXT_KEYWORDS = [
               "next", "next step", "continue", "proceed",
               "suivant", "continuer",
@@ -4460,7 +4338,6 @@ jobs:
               "tiep theo", "tiep tuc",
               "selanjutnya", "lanjut",
           ]
-
           OPERA_DONE_KEYWORDS = [
               "done", "finish", "complete", "close", "finalize", "get started", "start browsing",
               "start using opera", "lets go", "all set",
@@ -4474,7 +4351,6 @@ jobs:
               "xong", "hoan thanh", "dong",
               "selesai", "tutup",
           ]
-
           OPERA_SUBMIT_KEYWORDS = [
               "submit", "send", "confirm", "apply", "save",
               "soumettre", "envoyer", "confirmer", "valider",
@@ -4487,7 +4363,6 @@ jobs:
               "gui", "xac nhan", "luu",
               "kirim", "konfirmasi", "simpan",
           ]
-
           PROXY_AUTH_TITLE_KEYWORDS = [
               "sign in", "authentication required", "proxy authentication",
               "connect to", "enter credentials", "network authentication",
@@ -4503,7 +4378,6 @@ jobs:
               "dang nhap", "xac thuc",
               "masuk", "autentikasi",
           ]
-
           USERNAME_FIELD_KEYWORDS = [
               "username", "user name", "user", "login", "account", "email",
               "nom d'utilisateur", "utilisateur", "identifiant",
@@ -4516,7 +4390,6 @@ jobs:
               "ten nguoi dung",
               "nama pengguna",
           ]
-
           PASSWORD_FIELD_KEYWORDS = [
               "password", "pass", "passwd", "secret", "pin",
               "mot de passe",
@@ -4529,7 +4402,6 @@ jobs:
               "mat khau",
               "kata sandi",
           ]
-
           SUBMIT_BUTTON_KEYWORDS = [
               "sign in", "ok", "connect", "login", "submit", "authenticate",
               "continue", "proceed", "confirm", "accept",
@@ -4543,7 +4415,6 @@ jobs:
               "dang nhap", "tiep tuc",
               "masuk", "lanjutkan",
           ]
-
           ADDRESS_BAR_NAMES = [
               "address and search bar", "address bar", "search bar",
               "omnibox", "location bar", "url bar", "address",
@@ -4551,18 +4422,15 @@ jobs:
               "barra de direcciones", "barra degli indirizzi",
               "adresbalk", "pasek adresu", "thanh dia chi", "bilah alamat",
           ]
-
           ADDRESS_BAR_AUTOMATION_IDS = [
               "addressEditBox", "addressField", "locationBar",
               "view_1", "omnibox",
           ]
-
           KEEP_KW = [
               "keep", "keep anyway", "conserver", "manter", "behalten", "conservar",
               "mantieni", "behouden", "zachowaj", "giu", "simpan", "sakla",
               "sailyta", "zadrzet", "megtartas", "retain"
           ]
-
           DOWNLOAD_BUTTON_KEYWORDS = [
               "download", "download now", "download free", "download opera", "download avg",
               "download opera gx", "download opera one", "download avast", "download free antivirus",
@@ -4580,7 +4448,6 @@ jobs:
               "tai xuong", "tai ve", "cai dat",
               "unduh", "unduh sekarang", "pasang",
           ]
-
           CONTINUE_TO_FILE_KEYWORDS = [
               "continue to your file", "continue to file", "continue to your",
               "continue to download", "go to your file", "get your file",
@@ -4589,8 +4456,6 @@ jobs:
               "continua al tuo file", "doorgaan naar je bestand",
               "continue to your file ->", "continue to your file →",
           ]
-
-          # Shown on AdFoc after a premature Continue click (timer replaces the button)
           ADFX_UNLOCK_COUNTDOWN_KEYWORDS = [
               "your file unlocks", "file unlocks in", "unlocks in",
               "unlocks in 1", "unlocks in 2", "unlocks in 3", "unlocks in 4",
@@ -4599,23 +4464,18 @@ jobs:
               "please wait", "wait a few seconds", "seconds remaining",
               "disponible dans", "disponible en", "freigeschaltet",
           ]
-
           ADFX_GATE_HOST_FRAGMENTS = [
               "adfoc.us", "adfoc", "adf.ly", "j.gs", "q.gs", "bc.vc",
           ]
-
           EXTENSION_INSTALL_KEYWORDS = [
               "add to chrome", "add to edge", "add to browser", "add extension",
               "add to opera", "add to firefox", "install extension",
               "get the extension", "add it", "from chrome web store",
           ]
-
           EXTENSION_CONFIRM_KEYWORDS = [
               "add extension", "add to chrome", "install", "confirm",
               "add", "ok", "yes", "allow", "turn on",
           ]
-
-          # URL fragments that prove the focused / navigated control is the real download CTA
           DOWNLOAD_CONFIRM_URL_FRAGMENTS = [
               "opera.com/computer/thanks",
               "opera.com/computer/download",
@@ -4629,18 +4489,15 @@ jobs:
               "get.geo.opera.com",
               "download-opera",
           ]
-
           PASSWORD_SAVE_DISMISS_KW = [
               "not now", "never", "no thanks", "dont save", "don't save",
               "nie teraz", "spater", "später", "pas maintenant", "ahora no",
               "agora nao", "agora não", "non ora", "niet nu",
           ]
-
           def launch_edge_guaranteed(target_url, edge_exe, proxy_server, use_proxy, lang_code, accept_lang, apply_masking=True, tz_iana="UTC", attempt_num=1):
               if not target_url or target_url.strip() == "":
                   log_msg("EdgeLaunch", f"CRITICAL: target_url is empty! Cannot launch Edge without URL.")
                   return False
-
               edge_candidates = [
                   edge_exe,
                   r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -4651,19 +4508,15 @@ jobs:
                   if candidate and os.path.exists(candidate):
                       resolved_exe = candidate
                       break
-
               if not resolved_exe:
                   log_msg("EdgeLaunch", "CRITICAL: Microsoft Edge executable not found in any known path!")
                   return False
-
               try:
                   os.system("taskkill /F /IM msedge.exe >nul 2>&1")
                   time.sleep(2)
               except Exception:
                   pass
-
               user_dir = os.path.join(tempfile.gettempdir(), f"EdgeProfile_{random.randint(100000, 999999)}")
-
               cmd_parts = [
                   f'"{resolved_exe}"',
                   f'--user-data-dir="{user_dir}"',
@@ -4677,7 +4530,6 @@ jobs:
                   '--disable-blink-features=AutomationControlled',
                   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
               ]
-
               if apply_masking:
                   resolved_lang = lang_code or "en-US"
                   primary = resolved_lang.split('-')[0].lower()
@@ -4687,14 +4539,8 @@ jobs:
                       resolved_accept = f"{resolved_lang},{primary};q=0.9"
                   cmd_parts.append(f'--lang={resolved_lang}')
                   cmd_parts.append(f'--accept-lang="{resolved_accept}"')
-                  # NOTE: there is no real --timezone switch on stock Edge/Chromium; the
-                  # 'Apply Proxy-Matched Locale, Timezone & Language' step already set the
-                  # actual OS timezone (Set-TimeZone/tzutil), which is what the JS Intl API reads.
                   log_msg("EdgeLaunch", f"MASKING -> lang={resolved_lang} | accept-lang={resolved_accept} | OS timezone={tz_iana} (set earlier via tzutil, not a launch flag)")
-
               if use_proxy and proxy_server and proxy_server.strip():
-                  # Chromium/Edge --proxy-server does NOT accept embedded credentials.
-                  # user:pass@host causes ERR_NO_SUPPORTED_PROXIES. Auth is handled via UI inject.
                   raw = proxy_server.strip().strip('"').strip("'")
                   scheme = "http"
                   hostport = raw
@@ -4702,29 +4548,21 @@ jobs:
                       scheme, hostport = raw.split("://", 1)
                       scheme = scheme.lower().strip()
                   if "@" in hostport:
-                      # strip credentials if any leaked into PROXY_SERVER
                       hostport = hostport.rsplit("@", 1)[-1]
                   hostport = hostport.strip().strip("/")
-
-                  # --- IPv6 bracket fix: Chromium requires [::1]:port not ::1:port ---
-                  # Split host and port safely for IPv6
                   if hostport.startswith("["):
-                      # already bracketed: [::1]:8080
                       _bracket_end = hostport.find("]")
                       _ipv6_host = hostport[:_bracket_end + 1]
                       _port_part = hostport[_bracket_end + 1:].lstrip(":")
                       hostport = f"{_ipv6_host}:{_port_part}" if _port_part else _ipv6_host
                   elif hostport.count(":") > 1:
-                      # bare IPv6 like 2001:db8::1:8080 — last segment is port
                       _parts = hostport.rsplit(":", 1)
                       if _parts[1].isdigit():
                           _ipv6_addr = _parts[0]
                           _port_part = _parts[1]
                           hostport = f"[{_ipv6_addr}]:{_port_part}"
                       else:
-                          # no port at end, bracket entire address
                           hostport = f"[{hostport}]"
-
                   if scheme in ("socks5", "socks", "socks5h"):
                       scheme = "socks5"
                       proxy_arg = f"socks5://{hostport}"
@@ -4732,22 +4570,16 @@ jobs:
                       scheme = "http"
                       proxy_arg = f"http://{hostport}"
                   else:
-                      # bare host:port
                       proxy_arg = f"http://{hostport}"
                   cmd_parts.append(f'--proxy-server={proxy_arg}')
-                  # Disable QUIC (can bypass proxies / cause DNS leaks)
                   cmd_parts.append("--disable-quic")
-                  # Disable DNS prefetch (causes DNS lookups that bypass the proxy tunnel)
                   cmd_parts.append("--dns-prefetch-disable")
                   log_msg("EdgeLaunch", f"Attempt {attempt_num}: Proxy injected -> {proxy_arg} (auth via dialog if needed; credentials never in flag)")
               else:
                   log_msg("EdgeLaunch", f"Attempt {attempt_num}: Direct mode (no proxy)")
-
               cmd_parts.append(f'"{target_url.strip()}"')
-
               cmd = ' '.join(cmd_parts)
               log_msg("EdgeLaunch", f"Attempt {attempt_num} CMD: {cmd[:200]}...")
-
               try:
                   subprocess.Popen(cmd, shell=True)
                   log_msg("EdgeLaunch", f"Attempt {attempt_num}: Edge process spawned successfully.")
@@ -4761,14 +4593,11 @@ jobs:
                   except Exception as e2:
                       log_msg("EdgeLaunch", f"Attempt {attempt_num}: os.system also failed: {e2}")
                       return False
-
           def verify_edge_launch(target_url, edge_exe, proxy_server, use_proxy, lang_code, accept_lang, apply_masking, tz_iana):
               for attempt in range(1, 6):
                   launch_edge_guaranteed(target_url, edge_exe, proxy_server, use_proxy, lang_code, accept_lang, apply_masking, tz_iana, attempt_num=attempt)
                   start_wait = time.time()
-
                   if use_proxy and PROXY_USER and PROXY_PASS:
-                      # Credential-based proxy: wait for the auth dialog Edge shows.
                       log_msg("EdgeLaunch", "Credential proxy. Waiting up to 10s for proxy auth dialog...")
                       auth_found = False
                       while time.time() - start_wait < 10:
@@ -4785,10 +4614,8 @@ jobs:
                                           auth_found = True
                                           break
                           except Exception: pass
-
                           if auth_found: break
                           time.sleep(1)
-
                       if auth_found:
                           log_msg("EdgeLaunch", "Proxy auth dialog detected. Edge launched correctly.")
                           return True
@@ -4797,8 +4624,6 @@ jobs:
                           os.system("taskkill /F /IM msedge.exe >nul 2>&1")
                           time.sleep(2)
                   elif use_proxy and not PROXY_USER:
-                      # IP-authenticated proxy: no dialog is ever shown.
-                      # Just wait for Edge window to appear (same as direct mode).
                       log_msg("EdgeLaunch", "IP-auth proxy (no credentials). Waiting up to 15s for Edge window...")
                       edge_up = False
                       while time.time() - start_wait < 15:
@@ -4830,15 +4655,12 @@ jobs:
                                   wt = w.window_text() or ""
                                   wt_lower = wt.lower()
                                   if "microsoft edge" in wt_lower or "msedge" in wt_lower:
-                                      # Accept any window that is not just the bare launch stub
                                       if wt_lower not in ["microsoft edge", "edge", ""]:
                                           url_loaded = True
                                           break
                           except Exception: pass
-
                           if url_loaded: break
                           time.sleep(1)
-
                       if url_loaded:
                           log_msg("EdgeLaunch", f"Edge window ready: '{wt[:80]}'")
                           return True
@@ -4847,7 +4669,6 @@ jobs:
                           os.system("taskkill /F /IM msedge.exe >nul 2>&1")
                           time.sleep(2)
               return False
-
           def detect_edge_error(edge_window):
               try:
                   error_kw = [
@@ -4857,29 +4678,24 @@ jobs:
                       "checking the proxy and the firewall", "err_empty_response",
                       "err_network_changed"
                   ]
-
                   title = (edge_window.window_text() or "").lower()
                   if any(kw in title for kw in error_kw):
                       return True
-
                   try:
                       for doc in edge_window.descendants(control_type="Document"):
                           name = (doc.element_info.name or "").lower()
                           if any(kw in name for kw in error_kw):
                               return True
                   except Exception: pass
-
                   try:
                       for text_el in edge_window.descendants(control_type="Text"):
                           txt = (text_el.window_text() or "").lower()
                           if any(kw in txt for kw in error_kw):
                               return True
                   except Exception: pass
-
               except Exception:
                   pass
               return False
-
           def click_element_robust(el, label, fallback_x=None, fallback_y=None):
               clicked = False
               try:
@@ -4887,14 +4703,12 @@ jobs:
                   log_msg(label, "Clicked via pywinauto click_input()")
                   clicked = True
               except Exception: pass
-
               if not clicked:
                   try:
                       el.invoke()
                       log_msg(label, "Clicked via UIA Invoke pattern")
                       clicked = True
                   except Exception: pass
-
               if not clicked:
                   try:
                       rect = el.rectangle()
@@ -4908,9 +4722,7 @@ jobs:
                           log_msg(label, f"Clicked via PyAutoGUI at ({cx}, {cy})")
                           clicked = True
                   except Exception: pass
-
               return clicked
-
           def dismiss_cookie_popups_before_download(edge_window, software_type):
               """
               Dedicated pre-download cookie dismissal.
@@ -4949,16 +4761,12 @@ jobs:
                   log_msg("PreDLCookies", "Cookie overlay dismissed. Waiting 2s for page to settle...")
                   time.sleep(2)
               return clicked_any
-
-
           def click_smart_link_interstitial(edge_window):
               """
               Classic xsmrt interstitial (OfferGate / singingfiles / short-link gate).
-
               These pages often expose ONE large clickable card/image with little or
               no accessible 'Download' text. Multi-TAB is dangerous here because focus
               escapes into Edge chrome (+ new tab) and breaks the session.
-
               Strategy order:
                 1) Largest in-content Hyperlink / Button / Image / Custom
                 2) Center-of-page mouse click (content area, not browser chrome)
@@ -4971,14 +4779,11 @@ jobs:
               except Exception:
                   pass
               time.sleep(0.35)
-
               url_before = ""
               try:
                   url_before = (get_current_url(edge_window) or "").strip().lower()
               except Exception:
                   url_before = ""
-
-              # ---- Pass 1: largest interactive content control ----
               candidates = []
               try:
                   for ctrl_type in ("Hyperlink", "Button", "Image", "Custom", "Pane", "Group", "Text"):
@@ -4996,7 +4801,6 @@ jobs:
                               area = width * height
                           except Exception:
                               continue
-                          # Stay inside page content: avoid top chrome / bottom OS bar
                           if area < 8000:
                               continue
                           if cy < sh * 0.12 or cy > sh * 0.88:
@@ -5012,7 +4816,6 @@ jobs:
                           except Exception:
                               nm = ""
                           label = f"{txt} {nm}".strip().lower()
-                          # Skip obvious chrome / chrome-adjacent controls
                           skip = ("new tab", "close", "minimize", "maximize", "settings",
                                   "address", "search", "omnibox", "vertical tabs",
                                   "organize tabs", "manage workspace", "favorites",
@@ -5020,7 +4823,6 @@ jobs:
                           if any(s in label for s in skip):
                               continue
                           score = area
-                          # Prefer real links / buttons and download-ish labels
                           if ctrl_type in ("Hyperlink", "Button"):
                               score += 40000
                           if any(k in label for k in (
@@ -5031,16 +4833,13 @@ jobs:
                           candidates.append((score, area, el, cx, cy, label, ctrl_type))
               except Exception as e:
                   log_msg("SmartLink", f"Candidate scan failed: {e}")
-
               candidates.sort(key=lambda x: x[0], reverse=True)
               if candidates:
-                  # If there is a dominant large element, click it (typical single-card interstitial)
                   top = candidates[0]
                   log_msg("SmartLink", f"Interstitial candidate '{top[5][:50]}' type={top[6]} area={top[1]} at ({top[3]},{top[4]}) score={top[0]}")
                   if click_element_robust(top[2], "SmartLink-card"):
                       time.sleep(1.2)
                       return True
-                  # Fallback mouse on its center
                   try:
                       pyautogui.moveTo(top[3], top[4], duration=0.2)
                       pyautogui.click()
@@ -5051,8 +4850,6 @@ jobs:
                       return True
                   except Exception as e:
                       log_msg("SmartLink", f"Candidate mouse click failed: {e}")
-
-              # ---- Pass 2: center content click (works when UIA sees no useful nodes) ----
               try:
                   cx, cy = int(sw * 0.50), int(sh * 0.48)
                   log_msg("SmartLink", f"Interstitial center content click at ({cx},{cy})")
@@ -5061,7 +4858,6 @@ jobs:
                   time.sleep(0.2)
                   pyautogui.click()
                   time.sleep(1.2)
-                  # If URL changed, treat as success
                   try:
                       url_after = (get_current_url(edge_window) or "").strip().lower()
                   except Exception:
@@ -5069,14 +4865,10 @@ jobs:
                   if url_after and url_before and url_after != url_before:
                       log_msg("SmartLink", f"Center click navigated: {url_after[:90]}")
                       return True
-                  # Even without URL change, a center click is safer than multi-tab; still try Tab fallback
               except Exception as e:
                   log_msg("SmartLink", f"Center click failed: {e}")
-
-              # ---- Pass 3: legacy ONE Tab + Enter only (never multi-tab) ----
               try:
                   log_msg("SmartLink", "Interstitial fallback: single TAB + ENTER")
-                  # Focus page body first so Tab does not start on chrome
                   pyautogui.click(int(sw * 0.50), int(sh * 0.45))
                   time.sleep(0.35)
                   send_keys('{TAB}')
@@ -5087,20 +4879,15 @@ jobs:
               except Exception as e:
                   log_msg("SmartLink", f"Single TAB+ENTER failed: {e}")
               return False
-
-
           def wait_for_page_ready(edge_window, min_wait=8, max_wait=40, stable_needed=3):
-
               """
               Wait until the document looks loaded: address bar URL stabilises and
               the tree has a reasonable amount of interactive content.
               Returns True when ready (or after max_wait).
               """
               t0 = time.time()
-              # Hard minimum so redirects / ad networks finish their first hop
               while (time.time() - t0) < min_wait:
                   time.sleep(0.4)
-
               last_url = None
               stable = 0
               while (time.time() - t0) < max_wait:
@@ -5110,7 +4897,6 @@ jobs:
                   except Exception:
                       url = None
                   url_n = (url or "").strip().lower()
-                  # Ignore blank / about:blank / data: during early load
                   if url_n and not url_n.startswith("about:") and not url_n.startswith("data:"):
                       if url_n == last_url:
                           stable += 1
@@ -5119,7 +4905,6 @@ jobs:
                           stable = 1
                   else:
                       stable = 0
-
                   content_ok = False
                   try:
                       btns = 0
@@ -5131,16 +4916,12 @@ jobs:
                       content_ok = btns >= 1
                   except Exception:
                       content_ok = False
-
                   if stable >= stable_needed and content_ok:
                       log_msg("PageReady", f"Page ready after {time.time()-t0:.1f}s url={ (last_url or '')[:90] }")
                       return True
                   time.sleep(0.7)
-
               log_msg("PageReady", f"Max wait {max_wait}s reached — proceeding anyway")
               return False
-
-
           def _adfx_collect_page_text(edge_window, limit=150):
               """Best-effort page text sample for countdown / CTA detection."""
               snippets = []
@@ -5169,8 +4950,6 @@ jobs:
               except Exception:
                   pass
               return " ".join(snippets)
-
-
           def adfx_has_unlock_countdown(edge_window):
               """True when AdFoc shows 'your file unlocks in Xs' instead of Continue."""
               try:
@@ -5181,13 +4960,10 @@ jobs:
                   return False
               if any(kw in blob for kw in ADFX_UNLOCK_COUNTDOWN_KEYWORDS):
                   return True
-              # Regex-ish fallback for "unlocks in 3s" / "unlocks in 3 seconds"
               import re as _re
               if _re.search(r"unlocks?\s+in\s+\d+\s*(s|sec|secs|second|seconds)?", blob):
                   return True
               return False
-
-
           def adfx_continue_button_visible(edge_window):
               """True when a Continue-to-your-file style control is present again."""
               try:
@@ -5206,8 +4982,6 @@ jobs:
               except Exception:
                   pass
               return False
-
-
           def adfx_still_on_gate(edge_window):
               """True if address bar still points at AdFoc / similar gate."""
               try:
@@ -5216,7 +4990,6 @@ jobs:
                   url = ""
               if url and any(h in url for h in ADFX_GATE_HOST_FRAGMENTS):
                   return True
-              # URL unreadable — treat presence of unlock text or continue CTA as still on gate
               try:
                   blob = _adfx_collect_page_text(edge_window, limit=60)
                   if any(kw in blob for kw in ADFX_UNLOCK_COUNTDOWN_KEYWORDS):
@@ -5226,8 +4999,6 @@ jobs:
               except Exception:
                   pass
               return False
-
-
           def activate_adfx_continue_with_retries(edge_window, max_attempts=6):
               """
               Click 'Continue to your file', then verify we left the gate.
@@ -5240,18 +5011,12 @@ jobs:
                       dismiss_password_save_dialog(edge_window)
                   except Exception:
                       pass
-
                   log_msg("AdfxContinue", f"Attempt {attempt}/{max_attempts}: clicking Continue to your file")
                   clicked = click_continue_to_your_file(edge_window)
                   log_msg("AdfxContinue", f"Click result={clicked}")
-
-                  # Give the page a moment to either navigate or swap CTA -> countdown
                   time.sleep(2.5)
-
-                  # Case A: unlock countdown appeared — wait it out, then retry
                   if adfx_has_unlock_countdown(edge_window):
                       log_msg("AdfxContinue", "Unlock countdown detected — waiting 8-11s for Continue to return")
-                      # Poll up to ~12s for countdown to clear / Continue to reappear
                       waited = 0
                       while waited < 12:
                           time.sleep(1.0)
@@ -5262,35 +5027,24 @@ jobs:
                           if not adfx_still_on_gate(edge_window):
                               log_msg("AdfxContinue", f"Left gate during countdown wait ({waited}s)")
                               return True
-                      # Small extra settle then loop to click again
                       time.sleep(1.0)
                       continue
-
-                  # Case B: still on gate but Continue is back / click missed — retry soon
                   if adfx_still_on_gate(edge_window):
                       if adfx_continue_button_visible(edge_window):
                           log_msg("AdfxContinue", "Still on gate with Continue visible — retrying shortly")
                           time.sleep(2.0)
                           continue
-                      # No continue text and no countdown — brief wait then retry
                       log_msg("AdfxContinue", "Still on gate host, no clear CTA — brief wait then retry")
                       time.sleep(3.0)
                       continue
-
-                  # Case C: left the gate — success
                   log_msg("AdfxContinue", f"Successfully left gate after attempt {attempt}")
                   return True
-
-              # Final check
               if not adfx_still_on_gate(edge_window):
                   log_msg("AdfxContinue", "Left gate after final attempt")
                   return True
               log_msg("AdfxContinue", f"Failed to leave gate after {max_attempts} attempts")
               return False
-
-
           def click_continue_to_your_file(edge_window):
-
               """
               AdFoc / adfxsmrt interstitial: click 'Continue to your file' (bottom-right).
               Strategies: keyword UIA click -> size/position heuristic -> Tab x3 + Enter.
@@ -5301,8 +5055,6 @@ jobs:
               except Exception:
                   pass
               time.sleep(0.3)
-
-              # --- Strategy A: keyword match on Button / Hyperlink / Text ---
               try:
                   for ctrl_type in ("Button", "Hyperlink", "Text", "Pane", "Custom"):
                       for el in edge_window.descendants(control_type=ctrl_type):
@@ -5314,7 +5066,6 @@ jobs:
                           combined = f"{txt} {nm}".lower()
                           if not combined.strip() or len(combined) > 80:
                               continue
-                          # Never treat the unlock timer label as the Continue button
                           if any(kw in combined for kw in ADFX_UNLOCK_COUNTDOWN_KEYWORDS):
                               continue
                           if "unlocks in" in combined:
@@ -5325,8 +5076,6 @@ jobs:
                                   return True
               except Exception as e:
                   log_msg("AdfxContinue", f"Keyword scan failed: {e}")
-
-              # --- Strategy B: bottom-right region buttons ---
               try:
                   candidates = []
                   for el in edge_window.descendants(control_type="Button"):
@@ -5350,8 +5099,6 @@ jobs:
                           return True
               except Exception as e:
                   log_msg("AdfxContinue", f"Region scan failed: {e}")
-
-              # --- Strategy C: Tab x3 then Enter (user-confirmed order) ---
               try:
                   log_msg("AdfxContinue", "Tab navigation fallback (3 tabs -> Continue to your file)")
                   pyautogui.click(int(sw * 0.5), int(sh * 0.55))
@@ -5365,8 +5112,6 @@ jobs:
               except Exception as e:
                   log_msg("AdfxContinue", f"Tab fallback failed: {e}")
               return False
-
-
           def click_adfx_interstitial_download(edge_window):
               """
               First-page adfxsmrt interstitial download CTA
@@ -5379,19 +5124,14 @@ jobs:
               except Exception:
                   pass
               time.sleep(0.3)
-
-              # Strategy A: keyword / size (hero CTA is usually large & centered)
               if _scan_and_click_download_controls(edge_window, "AdfxInterstitial", allow_below_fold=True):
                   return True
-
-              # Strategy B: one Tab then Enter (first focusable is usually the download CTA)
               try:
                   log_msg("AdfxInterstitial", "Tab x1 + Enter fallback for interstitial download CTA")
                   pyautogui.click(int(sw * 0.5), int(sh * 0.50))
                   time.sleep(0.3)
                   send_keys('{TAB}')
                   time.sleep(0.5)
-                  # Confirm focused text if possible
                   try:
                       focused = edge_window.get_focus()
                       ft = ""
@@ -5409,8 +5149,6 @@ jobs:
               except Exception as e:
                   log_msg("AdfxInterstitial", f"Tab fallback failed: {e}")
               return False
-
-
           def try_click_extension_install(edge_window):
               """
               Detect and click 'Add to Chrome / browser / extension' style CTAs,
@@ -5438,16 +5176,12 @@ jobs:
                           break
               except Exception as e:
                   log_msg("ExtInstall", f"CTA scan failed: {e}")
-
               if not clicked:
                   return False
-
-              # Confirm native / in-page install dialog
               time.sleep(2.0)
               for attempt in range(4):
                   try:
                       desktop = Desktop(backend="uia")
-                      # Search Edge window + top-level dialogs
                       targets = list(edge_window.descendants(control_type="Button"))
                       try:
                           for w in desktop.windows():
@@ -5465,8 +5199,6 @@ jobs:
                               continue
                           comb = f"{t} {n}"
                           if any(kw in comb for kw in EXTENSION_CONFIRM_KEYWORDS) and len(comb) < 40:
-                              # Avoid dismissing unrelated small buttons like "OK" on random dialogs
-                              # Prefer explicit extension wording when present
                               prefer = any(x in comb for x in ("add extension", "add to chrome", "install", "add"))
                               if not prefer and comb.strip() in ("ok", "yes"):
                                   continue
@@ -5478,13 +5210,9 @@ jobs:
                       log_msg("ExtInstall", f"Confirm scan error: {e}")
                   time.sleep(1.2)
               return clicked
-
-
           def dismiss_password_save_dialog(edge_window):
-
               """Dismiss Edge 'Save your password?' / credential manager overlay that blocks CTAs."""
               try:
-                  # Prefer explicit buttons first
                   for ctrl_type in ("Button", "Hyperlink", "Text"):
                       for el in edge_window.descendants(control_type=ctrl_type):
                           try:
@@ -5500,7 +5228,6 @@ jobs:
                               if click_element_robust(el, "PreDLAuth"):
                                   time.sleep(1.0)
                                   return True
-                  # Dialog title heuristic + Esc
                   for win in Desktop(backend="uia").windows():
                       try:
                           title = (win.window_text() or "").lower()
@@ -5518,8 +5245,6 @@ jobs:
               except Exception as e:
                   log_msg("PreDLAuth", f"Password dialog dismiss error: {e}")
               return False
-
-
           def detect_opera_variant(edge_window, software_type):
               """
               For xsmrt / opera_smart_link pages, decide whether the resolved
@@ -5535,7 +5260,6 @@ jobs:
                   url = ""
               page_blob = url
               try:
-                  # Cheap page-text sample for product markers
                   snippets = []
                   for t in edge_window.descendants(control_type="Text")[:80]:
                       try:
@@ -5547,7 +5271,6 @@ jobs:
                   page_blob = url + " " + " ".join(snippets[:40])
               except Exception:
                   pass
-
               gx_markers = (
                   "opera gx", "operagx", "/gx/", "gx.opera", "gaming browser",
                   "gx corner", "gx control", "opera://gx", "operagxsetup"
@@ -5562,27 +5285,20 @@ jobs:
               if any(m in page_blob for m in one_markers):
                   log_msg("DL-Engine", f"Variant detect -> opera_one (url/text markers) url={url[:90]}")
                   return "opera_one"
-              # Fallback by software_type
               if software_type == "opera_gx":
                   return "opera_gx"
               if software_type in ("opera_one", "opera_smart_link", "dynamic_opera", "ad_mvn"):
-                  # smart links often resolve to Opera One when no GX markers present
                   log_msg("DL-Engine", f"Variant detect fallback -> opera_one for type={software_type}")
                   return "opera_one"
               return software_type
-
-
           def _url_looks_like_download_confirm(url):
               if not url:
                   return False
               u = url.lower().strip()
               return any(frag in u for frag in DOWNLOAD_CONFIRM_URL_FRAGMENTS)
-
-
           def _scan_and_click_download_controls(edge_window, pass_label, allow_below_fold=True):
               """Shared keyword / size scan used before and after scrolling."""
               sw, sh = pyautogui.size()
-              # Pass A: keyword on common control types
               try:
                   for ctrl_type in ["Button", "Hyperlink", "Text", "Pane", "Custom"]:
                       for el in edge_window.descendants(control_type=ctrl_type):
@@ -5595,7 +5311,6 @@ jobs:
                           if not combined.strip() or len(combined) > 80:
                               continue
                           if any(kw in combined for kw in DOWNLOAD_BUTTON_KEYWORDS):
-                              # Prefer on-screen / partially on-screen controls
                               try:
                                   rect = el.rectangle()
                                   cy = rect.mid_point().y
@@ -5608,8 +5323,6 @@ jobs:
                                   return True
               except Exception as e:
                   log_msg("DL-Engine", f"{pass_label} keyword scan failed: {e}")
-
-              # Pass B: large hero-ish buttons
               try:
                   candidate_buttons = []
                   for el in edge_window.descendants(control_type="Button"):
@@ -5638,10 +5351,8 @@ jobs:
                       log_msg("DL-Engine", f"{pass_label} size candidate: '{label[:50]}' size={area} at ({cx_el},{cy_el})")
                       if any(s in label.lower() for s in skip_kw):
                           continue
-                      # Prefer labels that look like download CTAs when available
                       low = label.lower()
                       if low and not any(kw in low for kw in DOWNLOAD_BUTTON_KEYWORDS):
-                          # still allow large unlabeled/branded hero buttons
                           if area < 12000:
                               continue
                       if click_element_robust(el, pass_label + "-size"):
@@ -5649,8 +5360,6 @@ jobs:
               except Exception as e:
                   log_msg("DL-Engine", f"{pass_label} size scan failed: {e}")
               return False
-
-
           def _scroll_page_for_download(edge_window, steps=6):
               """Scroll the page body so below-the-fold download CTAs become visible."""
               sw, sh = pyautogui.size()
@@ -5659,7 +5368,6 @@ jobs:
               except Exception:
                   pass
               time.sleep(0.3)
-              # Click center of content area so wheel / PageDown affect the document, not chrome
               try:
                   pyautogui.click(int(sw * 0.5), int(sh * 0.55))
                   time.sleep(0.25)
@@ -5667,7 +5375,6 @@ jobs:
                   pass
               for i in range(steps):
                   try:
-                      # Mix PageDown and wheel for reliability across layouts
                       if i % 2 == 0:
                           send_keys('{PGDN}')
                       else:
@@ -5676,8 +5383,6 @@ jobs:
                       log_msg("DL-Engine", f"Scroll step {i+1}/{steps} for below-fold CTA")
                   except Exception as e:
                       log_msg("DL-Engine", f"Scroll step failed: {e}")
-
-
           def _tab_navigate_to_download(edge_window, max_tabs=28):
               """
               Keyboard fallback: focus page center, Tab through focusable controls.
@@ -5691,19 +5396,16 @@ jobs:
               except Exception:
                   pass
               time.sleep(0.3)
-              # First click center of the page so focus leaves chrome / address bar
               try:
                   pyautogui.click(int(sw * 0.5), int(sh * 0.52))
                   time.sleep(0.35)
               except Exception:
                   pass
-
               url_before = ""
               try:
                   url_before = (get_current_url(edge_window) or "").lower()
               except Exception:
                   url_before = ""
-
               for i in range(1, max_tabs + 1):
                   try:
                       send_keys('{TAB}')
@@ -5711,8 +5413,6 @@ jobs:
                   except Exception as e:
                       log_msg("DL-Engine", f"Tab nav key failed at {i}: {e}")
                       continue
-
-                  # 1) URL confirmation — browser may preview link target in status/address
                   url_now = ""
                   try:
                       url_now = (get_current_url(edge_window) or "").lower()
@@ -5726,8 +5426,6 @@ jobs:
                           return True
                       except Exception:
                           pass
-
-                  # 2) Focused element keyword check via UIA
                   try:
                       focused = None
                       try:
@@ -5764,33 +5462,19 @@ jobs:
                                       pass
                   except Exception:
                       pass
-
                   if i in (8, 16, 24):
                       log_msg("DL-Engine", f"Tab navigation progress {i}/{max_tabs} (url={url_now[:70]})")
-
               log_msg("DL-Engine", "Tab navigation exhausted without confirming download CTA")
               return False
-
-
           def robust_click_download_button(edge_window, software_type):
               sw, sh = pyautogui.size()
-
-              # PRE-STEP 0: dismiss Edge password-save overlay (common after proxy auth)
               dismiss_password_save_dialog(edge_window)
-
-              # PRE-STEP 1: dismiss cookie/consent overlays that may block the download button.
               dismiss_cookie_popups_before_download(edge_window, software_type)
-
-              # Detect GX vs One for smart links (xsmrt) so later passes can adapt
               variant = detect_opera_variant(edge_window, software_type)
               log_msg("DL-Engine", f"Download click start type={software_type} variant={variant}")
-
-              # ---- Pass 1-2: keyword scans (above-fold bias first) ----
               log_msg("DL-Engine", "Pass 1/2: Keyword + size scan (initial viewport)...")
               if _scan_and_click_download_controls(edge_window, "DL-P12", allow_below_fold=True):
                   return True
-
-              # ---- Pass 3: automation id / class hints ----
               log_msg("DL-Engine", "Pass 3: Scanning automation IDs / class names for download hints...")
               dl_id_hints = ["download", "cta", "btn-download", "hero-btn", "get-btn",
                              "install-btn", "download-btn", "dl-btn", "primary-btn"]
@@ -5807,8 +5491,6 @@ jobs:
                               return True
               except Exception as e:
                   log_msg("DL-Engine", f"Pass 3 failed: {e}")
-
-              # ---- Pass 4: classic large hero-area buttons (upper 75%) ----
               log_msg("DL-Engine", "Pass 4: Visual region scan — large hero-area buttons...")
               try:
                   candidate_buttons = []
@@ -5842,13 +5524,10 @@ jobs:
                           return True
               except Exception as e:
                   log_msg("DL-Engine", f"Pass 4 failed: {e}")
-
-              # ---- Pass 5: SCROLL + re-scan (critical for Opera One where CTA is below fold) ----
-              # Opera GX often has a visible hero CTA; Opera One / computer landing often requires scroll.
               needs_scroll = variant in ("opera_one", "opera_smart_link", "dynamic_opera", "ad_mvn") or software_type in (
                   "opera_smart_link", "opera_one", "dynamic_opera", "ad_mvn"
               )
-              if needs_scroll or True:  # always attempt once for robustness
+              if needs_scroll or True:
                   log_msg("DL-Engine", "Pass 5: Scrolling page then re-scanning for download CTA...")
                   _scroll_page_for_download(edge_window, steps=7)
                   time.sleep(0.8)
@@ -5856,16 +5535,10 @@ jobs:
                   dismiss_cookie_popups_before_download(edge_window, software_type)
                   if _scan_and_click_download_controls(edge_window, "DL-P5-scroll", allow_below_fold=True):
                       return True
-                  # Second, deeper scroll pass
                   _scroll_page_for_download(edge_window, steps=4)
                   time.sleep(0.6)
                   if _scan_and_click_download_controls(edge_window, "DL-P5b-scroll", allow_below_fold=True):
                       return True
-
-              # ---- Pass 6: TAB navigation with URL / focus confirmation ----
-              # Safety: if we are still on a short-link / interstitial gate host, do NOT
-              # multi-tab (focus will escape into Edge chrome / new-tab). Activate the
-              # single interstitial card instead.
               try:
                   _cur_for_tabs = (get_current_url(edge_window) or "").lower()
               except Exception:
@@ -5880,9 +5553,7 @@ jobs:
                       return True
                   log_msg("DL-Engine", "All download-button passes exhausted (gate host). Returning False.")
                   return False
-
               log_msg("DL-Engine", "Pass 6: Tab-navigation fallback with URL confirm (thanks / download endpoints)...")
-              # Reset to top so tab order is predictable
               try:
                   edge_window.set_focus()
                   pyautogui.click(int(sw * 0.5), int(sh * 0.45))
@@ -5891,21 +5562,15 @@ jobs:
                   time.sleep(0.4)
               except Exception:
                   pass
-              # Cap tabs lower to reduce chrome escape risk
               if _tab_navigate_to_download(edge_window, max_tabs=16):
                   return True
-
-              # One more scroll + tab combo for stubborn Opera One layouts
               log_msg("DL-Engine", "Pass 6b: Scroll then Tab-navigation combo...")
               _scroll_page_for_download(edge_window, steps=5)
               time.sleep(0.5)
               if _tab_navigate_to_download(edge_window, max_tabs=12):
                   return True
-
               log_msg("DL-Engine", "All download-button passes exhausted. Returning False.")
               return False
-
-
           def _is_address_bar_control(ctrl):
               try:
                   wt  = (ctrl.window_text() or "").lower().strip()
@@ -5926,12 +5591,10 @@ jobs:
               except Exception:
                   pass
               return False
-
           _FOLD_SPECIAL_MAP = str.maketrans({
               'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ø': 'o', 'Ø': 'O',
               'ß': 'ss', 'æ': 'ae', 'Æ': 'AE', 'œ': 'oe', 'Œ': 'OE', 'ı': 'i',
           })
-
           def _fold(text):
               """Lowercase + strip diacritics (accents, tildes, cedillas, etc.) so
               keyword matching is language-robust: 'sesion' matches 'sesión',
@@ -5945,51 +5608,31 @@ jobs:
               nfkd = unicodedata.normalize('NFKD', pre)
               stripped = ''.join(ch for ch in nfkd if not unicodedata.combining(ch))
               return stripped.lower().strip()
-
           def _matches_any(text, keyword_list):
               if not text: return False
               tl = _fold(text)
               return any(_fold(kw) in tl for kw in keyword_list)
-
           def _proxy_host_hint():
               srv = (PROXY_SERVER or "").replace("http://", "").replace("https://", "")
               host = srv.split("@")[-1].split(":")[0].strip()
               return host if len(host) >= 4 else ""
-
-          _PROXY_HOST_HINT = ""  # resolved lazily on first use, after USE_PROXY/PROXY_SERVER are loaded
-
+          _PROXY_HOST_HINT = ""
           def _window_mentions_proxy_host(text):
               global _PROXY_HOST_HINT
               if not text: return False
               if not _PROXY_HOST_HINT:
                   _PROXY_HOST_HINT = _proxy_host_hint()
               return bool(_PROXY_HOST_HINT) and _PROXY_HOST_HINT.lower() in text.lower()
-
           def _is_proxy_auth_dialog(window_text):
               if not window_text: return False
               return _matches_any(window_text, PROXY_AUTH_TITLE_KEYWORDS) or _window_mentions_proxy_host(window_text)
-
-          # ---------------------------------------------------------------------------
-          # PROXY AUTH: ONE-SHOT STATE + WEB-PAGE PROTECTION
-          #
-          # Proxy credentials are typed ONCE. After the credentials were submitted, or
-          # once the page has loaded with no prompt (= proxy already authenticated),
-          # nothing is ever typed again. In addition, text boxes / buttons that belong
-          # to the WEB PAGE (everything inside a "Document" control) are never touched,
-          # so a login / search / newsletter form on the site can't receive the proxy
-          # username or password - not even before the one-shot flag is set.
-          # ---------------------------------------------------------------------------
           PROXY_AUTH_STATE = {"done": False, "reason": "", "done_time": 0.0, "late_reinjects": 0,
                               "page_ok_ticks": 0, "last_prompt_seen": 0.0, "started": 0.0, "valve_logged": False}
-          LATE_PROMPT_WINDOW_SEC = 90   # a GENUINE proxy prompt (names the proxy host) may still be answered this long after "done"
-          LATE_REINJECT_MAX = 2         # ...at most this many more times
-
-
+          LATE_PROMPT_WINDOW_SEC = 90
+          LATE_REINJECT_MAX = 2
           def _reset_proxy_auth_state():
               PROXY_AUTH_STATE.update({"done": False, "reason": "", "done_time": 0.0, "late_reinjects": 0,
                                        "page_ok_ticks": 0, "last_prompt_seen": 0.0, "started": time.time(), "valve_logged": False})
-
-
           def _mark_proxy_auth_done(reason):
               if PROXY_AUTH_STATE["done"]:
                   return
@@ -6001,8 +5644,6 @@ jobs:
               log_msg("ProxyAuth", "Proxy credentials will NOT be typed again into any text box (web page fields are never touched).")
               log_msg("ProxyAuth", f"Only a genuine proxy prompt that names the proxy host may be answered again: max {LATE_REINJECT_MAX}x within {LATE_PROMPT_WINDOW_SEC}s.")
               log_msg("ProxyAuth", "=" * 60)
-
-
           def _page_control_keys(container, control_type):
               """Runtime-ids of every control of this type that lives inside web content (a Document control)."""
               keys = set()
@@ -6020,8 +5661,6 @@ jobs:
                   except Exception:
                       return keys, False
               return keys, True
-
-
           def _outside_page(container, control_type):
               """Controls of this type that are browser UI / dialogs - NEVER web page content."""
               try:
@@ -6030,7 +5669,7 @@ jobs:
                   return []
               keys, ok = _page_control_keys(container, control_type)
               if not ok:
-                  return []          # cannot tell page content from browser UI -> fail closed (touch nothing)
+                  return []
               if not keys:
                   return list(all_c)
               out = []
@@ -6043,8 +5682,6 @@ jobs:
                       continue
                   out.append(c)
               return out
-
-
           def _edge_has_proxy_prompt(edge_window):
               """True when BROWSER-UI (not web page) text boxes are showing in the Edge window and they look like the
               proxy credential prompt: the classic 2-field layout, or the proxy host is named in the dialog text."""
@@ -6064,8 +5701,6 @@ jobs:
               except Exception:
                   pass
               return False
-
-
           def _find_genuine_proxy_prompt(desktop, edge_window):
               """STRICT (used after 'done'): only a window/dialog that NAMES THE PROXY HOST qualifies."""
               try:
@@ -6094,8 +5729,6 @@ jobs:
                   except Exception:
                       pass
               return None
-
-
           def _page_loaded_without_prompt(edge_window):
               """True when a real page is rendered in Edge and no browser-UI credential prompt is showing."""
               try:
@@ -6111,8 +5744,6 @@ jobs:
                   return count >= 3
               except Exception:
                   return False
-
-
           def _window_looks_like_auth_dialog(window, allow_structural=False):
               """Classifier for SEPARATE top-level windows (web page content can never be a top-level window).
               Title keyword (accent-folded) or proxy host named in the window text. The pure 2-field structural
@@ -6145,8 +5776,6 @@ jobs:
                   except Exception:
                       pass
               return False
-
-
           def _find_username_fields(container):
               results = []
               try:
@@ -6160,7 +5789,6 @@ jobs:
                           results.append(ctrl)
               except Exception: pass
               return results
-
           def _find_password_fields(container):
               results = []
               try:
@@ -6176,7 +5804,7 @@ jobs:
                       try:
                           legacy = ctrl.legacy_properties()
                           state = int(legacy.get("State", 0) or 0)
-                          if state & 0x20000000:  # STATE_SYSTEM_PROTECTED - real UIA signal for a password box
+                          if state & 0x20000000:
                               results.append(ctrl)
                               continue
                       except Exception: pass
@@ -6187,7 +5815,6 @@ jobs:
                       except Exception: pass
               except Exception: pass
               return results
-
           def _find_submit_button(container):
               try:
                   for btn in _outside_page(container, "Button"):
@@ -6199,7 +5826,6 @@ jobs:
                           return btn
               except Exception: pass
               return None
-
           def _is_auth_dialog_by_structure(window):
               try:
                   all_edits = [c for c in _outside_page(window, "Edit") if not _is_address_bar_control(c)]
@@ -6207,13 +5833,11 @@ jobs:
                       return all_edits[0], all_edits[1]
               except Exception: pass
               return None, None
-
           def _is_download_done_window(text):
               if not text: return False
               t = text.lower().strip()
               t = t.replace(" - microsoft edge", "").replace("- microsoft edge", "").strip()
               return any(frag.lower() in t for frag in DOWNLOAD_DONE_TITLES)
-
           def _is_interference_window(text):
               if not text: return False
               tl = text.lower().strip()
@@ -6226,7 +5850,6 @@ jobs:
               if tl.startswith("administrator:") and "edge" not in tl:
                   return True
               return False
-
           def _is_target_software_window(text, software_type):
               if not text: return False
               tl = text.lower()
@@ -6237,14 +5860,12 @@ jobs:
               elif software_type in ["opera_one", "opera_smart_link", "dynamic_opera", "ad_mvn"]:
                   return "opera" in tl and "edge" not in tl and "chrome web store" not in tl
               return False
-
           def dismiss_interference_windows(desktop, software_type, label=""):
               dismissed_any = False
               try:
                   all_windows = desktop.windows(visible_only=True)
               except Exception:
                   return False
-
               for window in all_windows:
                   try:
                       wt = window.window_text()
@@ -6252,10 +5873,8 @@ jobs:
                       if "Microsoft Edge" in wt or "msedge" in wt.lower(): continue
                       if _is_target_software_window(wt, software_type): continue
                       if not _is_interference_window(wt): continue
-
                       log_msg("WinGuard", f"Interference window detected: '{wt}' [{label}]")
                       closed = False
-
                       try:
                           window.set_focus()
                           time.sleep(0.25)
@@ -6265,7 +5884,6 @@ jobs:
                           log_msg("WinGuard", f"Closed '{wt}' via Alt+F4.")
                       except Exception as e:
                           log_msg("WinGuard", f"Alt+F4 failed for '{wt}': {e}")
-
                       if not closed:
                           try:
                               window.close()
@@ -6274,7 +5892,6 @@ jobs:
                               log_msg("WinGuard", f"Closed '{wt}' via window.close().")
                           except Exception as e:
                               log_msg("WinGuard", f"window.close() failed for '{wt}': {e}")
-
                       if not closed:
                           try:
                               window.minimize()
@@ -6283,19 +5900,15 @@ jobs:
                               closed = True
                           except Exception as e:
                               log_msg("WinGuard", f"minimize() failed for '{wt}': {e}")
-
                       if closed:
                           dismissed_any = True
                   except Exception:
                       pass
-
               return dismissed_any
-
           def robust_maximize_opera_window(desktop, software_type, label=""):
               found_window = None
               dismiss_interference_windows(desktop, software_type, label=f"{label}-pre-dismiss")
               time.sleep(0.3)
-
               for attempt in range(1, 6):
                   log_msg("MaximizeOp", f"[{label}] Window search attempt {attempt}/5...")
                   try:
@@ -6307,34 +5920,28 @@ jobs:
                               break
                   except Exception as e:
                       log_msg("MaximizeOp", f"[{label}] Window search error: {e}")
-
                   if found_window: break
                   log_msg("MaximizeOp", f"[{label}] Not found yet. Waiting 3s...")
                   time.sleep(3)
-
               if not found_window:
                   log_msg("MaximizeOp", f"[{label}] ERROR: Window not found after 5 attempts.")
                   return None
-
               try:
                   found_window.set_focus(); time.sleep(0.4)
                   found_window.maximize(); time.sleep(0.5)
               except Exception as e:
                   log_msg("MaximizeOp", f"[{label}] Strategy 1 failed: {e}")
-
               try:
                   found_window.set_focus(); time.sleep(0.3)
                   send_keys('{VK_LWIN down}{UP}{VK_LWIN up}'); time.sleep(0.4)
                   send_keys('{VK_LWIN down}{UP}{VK_LWIN up}'); time.sleep(0.4)
               except Exception as e:
                   log_msg("MaximizeOp", f"[{label}] Strategy 2 failed: {e}")
-
               try:
                   hwnd = found_window.handle
                   ctypes.windll.user32.ShowWindow(hwnd, 9); time.sleep(0.4)
               except Exception as e:
                   log_msg("MaximizeOp", f"[{label}] Strategy 3 failed: {e}")
-
               try:
                   user32 = ctypes.windll.user32
                   sw = user32.GetSystemMetrics(0)
@@ -6344,21 +5951,17 @@ jobs:
                   user32.SetWindowPos(hwnd, -2, 0, 0, sw, sh, 0x0040 | 0x0020); time.sleep(0.3)
               except Exception as e:
                   log_msg("MaximizeOp", f"[{label}] Strategy 4 failed: {e}")
-
               try:
                   found_window.set_focus(); time.sleep(0.2)
                   found_window.maximize(); time.sleep(0.3)
                   found_window.set_focus(); time.sleep(0.2)
               except Exception as e:
                   log_msg("MaximizeOp", f"[{label}] Strategy 5 failed: {e}")
-
               log_msg("MaximizeOp", f"[{label}] Maximize sequence complete: '{found_window.window_text()}'")
               return found_window
-
           def force_maximize_and_focus_target(desktop, target_window, software_type, label=""):
               dismiss_interference_windows(desktop, software_type, label=f"{label}-dismiss")
               time.sleep(0.3)
-
               found_window = target_window
               if found_window is None:
                   try:
@@ -6368,11 +5971,9 @@ jobs:
                               found_window = w
                               break
                   except Exception: pass
-
               if found_window is None:
                   log_msg("WinGuard", f"[{label}] No target window found.")
                   return None
-
               try:
                   found_window.set_focus(); time.sleep(0.2)
                   found_window.maximize(); time.sleep(0.3)
@@ -6381,18 +5982,15 @@ jobs:
               except Exception as e:
                   log_msg("WinGuard", f"[{label}] maximize/focus failed: {e}")
                   return found_window
-
           def close_download_windows(desktop, attempt_label=""):
               closed_any = False
               try:
                   all_windows = desktop.windows(visible_only=True)
               except Exception: return False
-
               for window in all_windows:
                   try:
                       wt = window.window_text()
                       if not wt: continue
-
                       is_match = _is_download_done_window(wt)
                       if not is_match and ("Microsoft Edge" in wt or wt == "Edge"):
                           try:
@@ -6402,12 +6000,9 @@ jobs:
                                       is_match = True
                                       break
                           except Exception: pass
-
                       if not is_match: continue
-
                       log_msg("EdgeClose", f"Targeting Edge window '{wt}' for close (Attempt {attempt_label})")
                       closed = False
-
                       try:
                           window.set_focus(); time.sleep(0.4)
                           sw, sh = pyautogui.size()
@@ -6418,7 +6013,6 @@ jobs:
                           closed = True
                       except Exception as e:
                           log_msg("EdgeClose", f"Ctrl+W sequence failed: {e}")
-
                       if not closed:
                           try:
                               window.set_focus(); time.sleep(0.4)
@@ -6427,23 +6021,19 @@ jobs:
                               closed = True
                           except Exception as e:
                               log_msg("EdgeClose", f"Ctrl+J fallback failed: {e}")
-
                       if not closed:
                           try:
                               window.close()
                               closed = True
                           except Exception as e:
                               log_msg("EdgeClose", f"window.close() failed: {e}")
-
                       if closed:
                           closed_any = True
                           time.sleep(0.5)
                   except Exception: pass
               return closed_any
-
           def click_opera_button_multilingual(desktop, opera_window, software_type,
                                               keyword_list, label="", fallback_coords=None):
-
               def physical_click(ctrl, tag):
                   try:
                       rect = ctrl.rectangle()
@@ -6457,7 +6047,6 @@ jobs:
                   except Exception as err:
                       log_msg("MLBtn", f"[{label}] ({tag}) Physical click failed: {err}")
                   return False
-
               try:
                   target = opera_window
                   if target is None or not target.is_visible():
@@ -6478,10 +6067,8 @@ jobs:
                           except Exception as ef:
                               log_msg("MLBtn", f"[{label}] Fallback click failed: {ef}")
                       return False
-
                   target.set_focus()
                   time.sleep(0.3)
-
                   for kw in keyword_list:
                       try:
                           btns = target.descendants(control_type="Button", title=kw)
@@ -6492,7 +6079,6 @@ jobs:
                                   return True
                               except Exception: pass
                       except Exception: pass
-
                   for btn in target.descendants(control_type="Button"):
                       try:
                           txt = (btn.window_text() or "").strip()
@@ -6506,10 +6092,8 @@ jobs:
                               btn.click_input()
                               return True
                           except Exception: pass
-
               except Exception as e:
                   log_msg("MLBtn", f"[{label}] Exception: {e}")
-
               if fallback_coords:
                   fx, fy = fallback_coords
                   log_msg("MLBtn", f"[{label}] All passes failed — fallback at ({fx}, {fy}).")
@@ -6519,9 +6103,7 @@ jobs:
                       return True
                   except Exception as ef:
                       log_msg("MLBtn", f"[{label}] Fallback also failed: {ef}")
-
               return False
-
           OPERA_SKIP_KEYWORDS = [
               "skip", "skip intro", "skip tour", "no thanks", "not now", "later", "skip setup",
               "passer", "ignorer", "plus tard",
@@ -6534,7 +6116,6 @@ jobs:
               "bo qua", "khong phai bay gio", "de sau",
               "lewati", "nanti saja", "tidak sekarang",
           ]
-
           OPERA_HOME_HINTS = [
               "speed dial", "start page", "new tab", "page d'accueil", "nouvel onglet",
               "pagina inicial", "nova guia", "pagina de inicio", "nueva pestana",
@@ -6542,8 +6123,6 @@ jobs:
               "startpagina", "nieuw tabblad", "strona startowa", "nowa karta",
               "trang chu", "tab moi", "laman utama", "tab baru",
           ]
-
-
           def _opera_window_looks_like_onboarding(wt):
               """True only while the GX/Opera onboarding wizard is still on screen."""
               if not wt:
@@ -6556,12 +6135,9 @@ jobs:
                                 "make opera", "set the mood", "personalize"]
               if any(h in tlf for h in [_fold(x) for x in welcome_hints]):
                   return True
-              # "01/08" style step counters are locale-proof (digits only)
               if re.search(r"\b0?[1-9]\s*/\s*0?[89]\b", wt):
                   return True
               return False
-
-
           def _snapshot_window_state(win):
               try:
                   wt = win.window_text() or ""
@@ -6572,14 +6148,11 @@ jobs:
               except Exception:
                   btn_count = -1
               return f"{wt}|{btn_count}"
-
-
           def dismiss_opera_onboarding(desktop, software_type, label="OperaOnboard"):
               """
               Robustly pushes the newly-installed Opera / Opera GX browser through its
               first-run onboarding wizard ("Welcome to Opera GX" / theme picker / N-step
               tour) so a real homepage (Speed Dial / Start Page) is reached.
-
               Priority per attempt:
                 1) SKIP button (UIA exact title match, then folded partial match) -> 1 click bypasses the whole wizard
                 2) NEXT / CONTINUE button -> advances one step (loop re-tries, so works for any step count)
@@ -6594,8 +6167,7 @@ jobs:
               win = robust_maximize_opera_window(desktop, software_type, label=f"{label}-focus")
               if not win:
                   log_msg(label, "No Opera window found to check for onboarding. Skipping.")
-                  return True  # nothing to dismiss
-
+                  return True
               try:
                   wt0 = win.window_text() or ""
               except Exception:
@@ -6603,17 +6175,14 @@ jobs:
               if not _opera_window_looks_like_onboarding(wt0):
                   log_msg(label, f"Window '{wt0}' does not look like onboarding — already on homepage.")
                   return True
-
               log_msg(label, f"Onboarding wizard detected: '{wt0}'. Beginning verified bypass sequence...")
               max_attempts = 14
               stuck_count = 0
               deadline = time.time() + 45
-
               for attempt in range(1, max_attempts + 1):
                   if time.time() > deadline:
                       log_msg(label, "Bypass deadline reached (45s). Giving up for now.")
                       break
-
                   try:
                       if not win.is_visible():
                           log_msg(label, "Window no longer visible — treating as dismissed.")
@@ -6622,15 +6191,12 @@ jobs:
                   except Exception:
                       log_msg(label, "Window handle invalid (likely closed) — treating as dismissed.")
                       return True
-
                   if not _opera_window_looks_like_onboarding(cur_wt):
                       log_msg(label, f"Onboarding cleared after {attempt - 1} action(s). Now on: '{cur_wt}'")
                       return True
-
                   before = _snapshot_window_state(win)
                   acted = False
                   action_name = ""
-
                   if click_opera_button_multilingual(desktop, win, software_type, OPERA_SKIP_KEYWORDS,
                                                       label=f"{label}-skip-{attempt}"):
                       acted, action_name = True, "SKIP"
@@ -6640,7 +6206,6 @@ jobs:
                   elif click_opera_button_multilingual(desktop, win, software_type, OPERA_DONE_KEYWORDS,
                                                         label=f"{label}-done-{attempt}"):
                       acted, action_name = True, "DONE"
-
                   if not acted and stuck_count >= 1:
                       try:
                           rect = win.rectangle()
@@ -6657,7 +6222,6 @@ jobs:
                           log_msg(label, f"[{attempt}/{max_attempts}] No accessible button found — proportional coordinate click ({action_name}) at ({fx}, {fy}).")
                       except Exception as e:
                           log_msg(label, f"Coordinate fallback failed: {e}")
-
                   if not acted and stuck_count >= 3:
                       tabs = min(2 + stuck_count, 8)
                       log_msg(label, f"[{attempt}/{max_attempts}] UI automation + coordinate guesses stuck — keyboard fallback: {tabs}x TAB then ENTER.")
@@ -6670,20 +6234,16 @@ jobs:
                           acted, action_name = True, f"keyboard({tabs}xTAB+ENTER)"
                       except Exception as e:
                           log_msg(label, f"Keyboard fallback failed: {e}")
-
                   if acted:
                       log_msg(label, f"[{attempt}/{max_attempts}] Action: {action_name}. Waiting for transition...")
                   else:
                       log_msg(label, f"[{attempt}/{max_attempts}] No action could be taken this round.")
-
                   time.sleep(random.uniform(1.1, 1.6))
-
                   after = _snapshot_window_state(win)
                   if after == before:
                       stuck_count += 1
                   else:
                       stuck_count = 0
-
               try:
                   final_wt = win.window_text() or ""
               except Exception:
@@ -6694,17 +6254,14 @@ jobs:
               else:
                   log_msg(label, f"Onboarding bypass finished. Now on: '{final_wt}'")
               return not still_stuck
-
           def inject_proxy_auth(window, label="", allow_late=False):
               if not USE_PROXY or not PROXY_USER or not PROXY_PASS:
                   return False
               if PROXY_AUTH_STATE["done"] and not allow_late:
-                  return False   # one-shot: the proxy is already authenticated, never type credentials again
-
+                  return False
               try:
                   user_fields = _find_username_fields(window)
                   pass_fields = _find_password_fields(window)
-
                   if (user_fields and not pass_fields) or (pass_fields and not user_fields):
                       try:
                           all_edits = [c for c in _outside_page(window, "Edit") if not _is_address_bar_control(c)]
@@ -6720,23 +6277,19 @@ jobs:
                               else:
                                   user_fields = [other[0]]
                                   log_msg("ProxyAuth", f"[{label}] Username field had no locale match — inferred as the other field in this 2-field dialog.")
-
                   if not user_fields or not pass_fields:
                       u_struct, p_struct = _is_auth_dialog_by_structure(window)
                       if u_struct and p_struct:
                           log_msg("ProxyAuth", f"[{label}] Using structural detection (2-field dialog, no label matched in either field).")
                           user_fields = [u_struct]
                           pass_fields = [p_struct]
-
                   if user_fields and pass_fields:
                       if _is_address_bar_control(user_fields[0]) or _is_address_bar_control(pass_fields[0]):
                           log_msg("ProxyAuth", f"[{label}] BLOCKED — fields are address bars. Skipping.")
                           return False
-
                       log_msg("ProxyAuth", f"[{label}] Injecting {PROXY_TYPE} credentials. User={PROXY_USER[:25]}...")
                       window.set_focus()
                       time.sleep(0.5)
-
                       try:
                           user_fields[0].click_input(); time.sleep(0.2)
                           send_keys('^a'); time.sleep(0.1)
@@ -6745,7 +6298,6 @@ jobs:
                           time.sleep(0.3)
                       except Exception as eu:
                           log_msg("ProxyAuth", f"[{label}] Username field type failed: {eu}")
-
                       try:
                           pass_fields[0].click_input(); time.sleep(0.2)
                           send_keys('^a'); time.sleep(0.1)
@@ -6754,7 +6306,6 @@ jobs:
                           time.sleep(0.3)
                       except Exception as ep:
                           log_msg("ProxyAuth", f"[{label}] Password field type failed: {ep}")
-
                       signed_in = False
                       submit_btn = _find_submit_button(window)
                       if submit_btn:
@@ -6764,7 +6315,6 @@ jobs:
                               signed_in = True
                           except Exception as eb:
                               log_msg("ProxyAuth", f"[{label}] Submit button click failed: {eb}")
-
                       if not signed_in:
                           try:
                               pass_fields[0].click_input(); time.sleep(0.2)
@@ -6773,18 +6323,14 @@ jobs:
                               signed_in = True
                           except Exception as ek:
                               log_msg("ProxyAuth", f"[{label}] ENTER fallback failed: {ek}")
-
                       return signed_in
-
                   else:
                       wt = ""
                       try: wt = window.window_text() or ""
                       except Exception: pass
-
                       if not _is_proxy_auth_dialog(wt):
                           log_msg("ProxyAuth", f"[{label}] No auth fields and window '{wt}' is not an auth dialog. Skipping.")
                           return False
-
                       try:
                           has_doc = len(window.descendants(control_type="Document")) > 0
                       except Exception:
@@ -6807,23 +6353,11 @@ jobs:
                       send_keys('{ENTER}')
                       log_msg("ProxyAuth", f"[{label}] Keyboard-only auth submitted.")
                       return True
-
               except Exception as e:
                   log_msg("ProxyAuth", f"[{label}] inject_proxy_auth exception: {e}")
                   return False
-
-          # =========================================================================
-          # 100 VISITOR PROFILES ENGINE (P1 - P100) & ADVANCED SURF SIMULATOR  (v3: site lock + per-scroll variation)
-          #  - HARD CAP: whole surf engine (page load + browsing) never exceeds 180s
-          #  - Randomised runtime per session (triangular + bounce / sticky outliers)
-          #  - 100 deterministic personas (8 archetypes) + per-session mood variation
-          #  - Curved (bezier) mouse paths, eased scrolling, keyboard scrolling,
-          #    idle/away moments, weighted + phase-aware action selection
-          # =========================================================================
-
-          SURF_HARD_CAP_SEC = 180   # absolute maximum runtime of the surf engine
-          SURF_MIN_SEC = 35         # shortest allowed session
-
+          SURF_HARD_CAP_SEC = 180
+          SURF_MIN_SEC = 35
           SAFE_SURF_KEYWORDS = [
               "about", "features", "overview", "product", "learn more", "explore",
               "details", "specs", "guide", "faq", "help", "support", "community",
@@ -6831,52 +6365,31 @@ jobs:
               "blog", "news", "updates", "menu", "documentation", "resources",
               "why us", "how it works", "preview", "highlights", "changelog"
           ]
-
           DANGEROUS_CLICK_KEYWORDS = [
               "download", "install", "get opera", "get avg", "setup", ".exe", ".msi",
               ".zip", ".dmg", "buy", "purchase", "order", "checkout", "close", "exit",
               "quit", "sign out", "logout", "delete", "remove"
           ]
-
-          # ---------------------------------------------------------------------------
-          # Session clock: every sub-action asks it how much time is left, so the engine
-          # can never run past the hard cap (even inside page-load waits / pauses).
-          # ---------------------------------------------------------------------------
           class SurfClock:
               def __init__(self, total_sec):
                   self.t0 = time.time()
                   self.total = max(10, min(int(total_sec), SURF_HARD_CAP_SEC))
-
               def elapsed(self):
                   return time.time() - self.t0
-
               def remaining(self):
                   return self.total - self.elapsed()
-
-
           _SURF_CLOCK = None
           _CLICKED_LABELS = set()
           SURF_STATS = {"scroll": 0, "keyscroll": 0, "read": 0, "select": 0, "link": 0,
                         "rove": 0, "idle": 0, "scroll_back": 0, "back_nav": 0, "footer_dive": 0,
                         "escapes_recovered": 0, "links_rejected_offsite": 0, "links_rejected_bad": 0, "errors": 0}
-
-
           def surf_remaining():
               if _SURF_CLOCK is None:
                   return 9999.0
               return _SURF_CLOCK.remaining()
-
-
           def surf_sleep(sec):
               """Sleep but never beyond the surf deadline."""
               time.sleep(max(0.0, min(sec, surf_remaining())))
-
-
-          # ---------------------------------------------------------------------------
-          # Archetypes: each trait is a (low, high) range. A profile id picks one
-          # archetype and then draws its own fixed traits from those ranges using a
-          # seeded RNG -> P37 is always the same "person", P38 a different one.
-          # ---------------------------------------------------------------------------
           ARCHETYPES = [
               {"name": "Deep Content Reader",
                "dur_low": (95, 125), "dur_high": (150, 180), "mode_pos": (0.55, 0.85),
@@ -6943,37 +6456,28 @@ jobs:
                "weights": {"scroll": (0.46, 0.58), "read": (0.10, 0.16), "select": (0.00, 0.03), "link": (0.05, 0.10),
                            "rove": (0.10, 0.16), "keyscroll": (0.06, 0.12), "idle": (0.00, 0.02), "scroll_back": (0.02, 0.06)}},
           ]
-
-
           def get_visitor_profile(profile_tag):
               try:
                   p_id = int(re.sub(r"[^\d]", "", profile_tag))
               except Exception:
                   p_id = random.randint(1, 100)
               p_id = max(1, min(100, p_id))
-
               arch = ARCHETYPES[(p_id - 1) * len(ARCHETYPES) // 100]
-              rng = random.Random(p_id * 7919 + 13)   # deterministic "person" per profile id
-
+              rng = random.Random(p_id * 7919 + 13)
               def u(key):
                   lo, hi = arch[key]
                   return rng.uniform(lo, hi)
-
               dur_low = min(u("dur_low"), SURF_HARD_CAP_SEC - 25)
               dur_high = min(max(u("dur_high"), dur_low + 15), SURF_HARD_CAP_SEC)
               weights = {k: rng.uniform(lo, hi) for k, (lo, hi) in arch["weights"].items()}
               links_lo, links_hi = arch["links"]
               base_links = rng.randint(links_lo, links_hi)
-
-              # Per-session mood: genuinely random each run, so the same profile never behaves identically twice
               mood = random.uniform(0.85, 1.15)
               energy = random.uniform(0.90, 1.12)
               link_target = max(0, min(6, base_links + random.choice([-1, 0, 0, 1])))
-
               pause_min = u("pause_min") * mood
               pause_max = pause_min + u("pause_span") * mood
               speed = u("speed") * energy
-
               return {
                   "profile_id": f"P{p_id}",
                   "archetype": arch["name"],
@@ -7002,8 +6506,6 @@ jobs:
                   "weights": weights,
                   "mood": mood,
               }
-
-
           def sample_session_duration(profile):
               """Randomised total runtime (page load included). Never above SURF_HARD_CAP_SEC."""
               lo, hi = profile["dur_low"], profile["dur_high"]
@@ -7020,18 +6522,12 @@ jobs:
               d *= random.uniform(0.95, 1.05)
               d = int(max(SURF_MIN_SEC, min(d, SURF_HARD_CAP_SEC - 5)))
               return d, kind
-
-
-          # ---------------------------------------------------------------------------
-          # Page load verifier (deadline aware)
-          # ---------------------------------------------------------------------------
           def wait_for_page_to_fully_load(edge_window, timeout=35):
               timeout = max(2, min(timeout, surf_remaining() - 1))
               log_msg("PageVerifier", f"Verifying webpage load and DOM stabilization (max {timeout:.0f}s)...")
               start_check = time.time()
               last_descendant_count = -1
               stable_ticks = 0
-
               while (time.time() - start_check) < timeout:
                   try:
                       wt = (edge_window.window_text() or "").strip()
@@ -7039,11 +6535,9 @@ jobs:
                       if wt_lower in ["microsoft edge", "edge", "new tab", "about:blank", ""]:
                           time.sleep(1)
                           continue
-
                       count = 0
                       for doc in edge_window.descendants(control_type="Document"):
                           count += len(doc.children())
-
                       if count > 0:
                           if count == last_descendant_count:
                               stable_ticks += 1
@@ -7061,22 +6555,14 @@ jobs:
                   except Exception:
                       pass
                   time.sleep(1)
-
               log_msg("PageVerifier", "Timeout reached waiting for page load. Proceeding with best-effort state.")
               return True
-
-
-          # ---------------------------------------------------------------------------
-          # Mouse: curved (bezier) paths, variable speed, occasional overshoot+correct
-          # ---------------------------------------------------------------------------
           def _clamp_screen(x, y):
               try:
                   sw, sh = pyautogui.size()
               except Exception:
                   sw, sh = 1920, 1080
               return int(max(3, min(sw - 4, x))), int(max(3, min(sh - 4, y)))
-
-
           def _bezier_path(x1, y1, x2, y2, steps):
               dist = math.hypot(x2 - x1, y2 - y1) or 1.0
               nx, ny = -(y2 - y1) / dist, (x2 - x1) / dist
@@ -7087,15 +6573,13 @@ jobs:
               pts = []
               for i in range(1, steps + 1):
                   t = i / steps
-                  t = t * t * (3 - 2 * t)  # smoothstep easing: slow start/end, fast middle
+                  t = t * t * (3 - 2 * t)
                   a = (1 - t) ** 3
                   b = 3 * (1 - t) ** 2 * t
                   c = 3 * (1 - t) * t ** 2
                   d = t ** 3
                   pts.append((a * x1 + b * c1[0] + c * c2[0] + d * x2, a * y1 + b * c1[1] + c * c2[1] + d * y2))
               return pts
-
-
           def human_smooth_move(x, y, duration=None, speed=1.0, overshoot_prob=0.0):
               try:
                   x, y = _clamp_screen(x, y)
@@ -7106,12 +6590,10 @@ jobs:
                   if duration is None:
                       duration = max(0.18, min(1.4, dist / (950.0 * max(0.4, speed)) + random.uniform(0.08, 0.28)))
                   duration = min(duration, max(0.1, surf_remaining() - 0.5))
-
                   targets = [(x, y)]
                   if overshoot_prob and dist > 220 and random.random() < overshoot_prob:
                       ox, oy = _clamp_screen(x + random.randint(-28, 28), y + random.randint(-22, 22))
                       targets = [(ox, oy), (x, y)]
-
                   for idx, (tx, ty) in enumerate(targets):
                       seg_dur = duration if idx == 0 else random.uniform(0.12, 0.28)
                       sx, sy = pyautogui.position()
@@ -7125,8 +6607,6 @@ jobs:
                       pyautogui.moveRel(jx, jy, duration=random.uniform(0.05, 0.15), _pause=False)
               except Exception:
                   pass
-
-
           def ensure_pointer_on_content(speed=1.0):
               """Mouse-wheel only scrolls the page when the pointer is over it."""
               try:
@@ -7137,14 +6617,6 @@ jobs:
                                         random.randint(int(sh * 0.35), int(sh * 0.75)), speed=speed)
               except Exception:
                   pass
-
-
-          # ---------------------------------------------------------------------------
-          # Scrolling: EVERY scroll draws its own fresh parameter set (tick count, step
-          # size, per-tick jitter, easing strength, momentum, tick delay range,
-          # hesitation, overshoot, settle pause, pointer drift...). No two scrolls are
-          # ever executed with the same numbers.
-          # ---------------------------------------------------------------------------
           def sample_scroll_params(direction="down", intensity="medium", speed=1.0, overshoot_prob=0.10):
               base = {"short": (2, 5, 60, 130), "medium": (3, 9, 80, 190), "long": (7, 15, 110, 260)}.get(intensity, (3, 9, 80, 190))
               return {
@@ -7164,14 +6636,10 @@ jobs:
                   "settle_pause": (random.uniform(0.15, 0.40), random.uniform(0.50, 1.30)),
                   "pointer_drift": random.random() < 0.35,
               }
-
-
           def describe_scroll_params(p):
               return (f"{p['direction'].upper()} {p['intensity']} | ticks={p['ticks']} step={p['step']}±{p['step_jitter']:.0%} "
                       f"ease={p['ease']:.2f} mom={p['momentum']:+.2f} delay={p['tick_delay'][0]:.2f}-{p['tick_delay'][1]:.2f}s "
                       f"hes={p['hesitate_prob']:.0%} ovs={p['overshoot_prob']:.0%}")
-
-
           def human_natural_scroll(direction="down", intensity="medium", overshoot_prob=0.10, speed=1.0, params=None):
               """Eased wheel scroll. Pass params=None (default) to draw a brand-new parameter set for this scroll."""
               p = params or sample_scroll_params(direction, intensity, speed, overshoot_prob)
@@ -7196,7 +6664,6 @@ jobs:
                           pyautogui.moveRel(random.randint(-6, 6), random.randint(-4, 4), duration=0.05, _pause=False)
                       if random.random() < p["hesitate_prob"]:
                           surf_sleep(random.uniform(*p["hesitate_len"]))
-
                   if random.random() < p["overshoot_prob"]:
                       surf_sleep(random.uniform(0.2, 0.5))
                       for _ in range(p["overshoot_ticks"]):
@@ -7206,8 +6673,6 @@ jobs:
               except Exception:
                   pass
               return p
-
-
           def human_key_scroll(direction="down"):
               """Keyboard scrolling with a randomly chosen style each time."""
               try:
@@ -7228,17 +6693,12 @@ jobs:
                   return style
               except Exception:
                   return "error"
-
-
-          # ---------------------------------------------------------------------------
-          # Reading / idle / selection behaviours (all deadline aware)
-          # ---------------------------------------------------------------------------
           def human_reading_pause(min_s=2.5, max_s=6.5, parked_prob=0.15):
               pause_time = random.uniform(min_s, max_s)
               pause_time = min(pause_time, max(0.0, surf_remaining() - 1.0))
               if pause_time < 0.3:
                   return
-              parked = random.random() < parked_prob   # eyes on page, hand off the mouse
+              parked = random.random() < parked_prob
               log_msg("Reader", f"Reading pause ({pause_time:.1f}s){' - mouse parked' if parked else ''}...")
               start_p = time.time()
               while time.time() - start_p < pause_time:
@@ -7246,8 +6706,6 @@ jobs:
                       dx, dy = random.randint(-20, 20), random.randint(-12, 12)
                       pyautogui.moveRel(dx, dy, duration=random.uniform(0.2, 0.45), _pause=False)
                   time.sleep(min(random.uniform(0.4, 0.9), max(0.05, pause_time - (time.time() - start_p))))
-
-
           def human_idle_away(profile):
               lo, hi = profile["idle_len"]
               d = min(random.uniform(lo, hi), max(0.0, surf_remaining() - 8.0))
@@ -7256,8 +6714,6 @@ jobs:
               log_msg("HumanSurf", f"Attention drift: looking away from screen for {d:.1f}s (no input)...")
               surf_sleep(d)
               return True
-
-
           def human_text_selection_simulation():
               try:
                   sw, sh = pyautogui.size()
@@ -7275,38 +6731,20 @@ jobs:
                       pyautogui.mouseUp()
                   except Exception:
                       pass
-
-
-          # ---------------------------------------------------------------------------
-          # SITE LOCK
-          # Once the (short) URL has redirected and the real page is loaded and stable,
-          # the exact host (domain + sub-domain) is locked. During surfing:
-          #   * links whose destination host differs are NEVER clicked
-          #     (techxstudio.exblog.jp/30552337/ = OK, www.exblog.jp = rejected)
-          #   * if a click / redirect / popup still lands elsewhere, the engine returns
-          #     immediately (Alt+Left -> close stray tab -> navigate straight home)
-          #   * a sentinel re-checks the address bar every few seconds
-          # If the address bar cannot be read at all, link clicking is DISABLED
-          # (fail closed) - the session only scrolls/reads.
-          # ---------------------------------------------------------------------------
           _ADDR_CTRL = None
           _SITE = {"host": None, "home_url": None, "short_host": None, "locked": False, "readable": False}
           _INTERNAL_SCHEMES = ("chrome-error", "edge-error", "about", "edge", "chrome", "data", "blob", "file",
                                "view-source", "devtools", "chrome-extension", "extension")
           FILE_EXT_RE = re.compile(r"\.(pdf|zip|rar|7z|exe|msi|apk|dmg|iso|torrent|mp4|mkv|avi|mp3|docx?|xlsx?|pptx?|csv)(\?|#|$)", re.I)
-
-
           def _norm_host(h):
               h = (h or "").strip().lower()
               h = h.split("@")[-1]
-              if h.startswith("["):          # ipv6 literal
+              if h.startswith("["):
                   return h
               h = h.split(":")[0]
               if h.startswith("www."):
                   h = h[4:]
               return h
-
-
           def parse_url_host(raw):
               """Returns (normalised_host | '__internal__' | None, full_url_with_scheme | None)."""
               if not raw:
@@ -7324,8 +6762,6 @@ jobs:
               if "." not in host and host != "localhost" and not host.startswith("["):
                   return None, None
               return host, f"{scheme or 'https'}://{rest}"
-
-
           def _find_addr_ctrl(edge_window):
               try:
                   for ed in edge_window.descendants(control_type="Edit"):
@@ -7342,8 +6778,6 @@ jobs:
               except Exception:
                   pass
               return None
-
-
           def get_current_url(edge_window):
               """Reads the address bar value (cached control, 3 different getters)."""
               global _ADDR_CTRL
@@ -7367,8 +6801,6 @@ jobs:
                   except Exception:
                       _ADDR_CTRL = None
               return None
-
-
           def lock_site(edge_window, initial_url, max_wait=20):
               """Waits until the short URL has redirected and the real page is stable, then locks the host."""
               _SITE.update({"host": None, "home_url": None, "locked": False, "readable": False})
@@ -7385,15 +6817,11 @@ jobs:
                       else:
                           last, last_full, stable = host, full, 1
                       moved = (short_host is None) or (host != short_host)
-                      # Require 4 consecutive identical-host reads (~4s) before
-                      # locking, so the site-lock survives short-link redirects that
-                      # settle quickly but transiently.
                       if stable >= 4 and (moved or (time.time() - t0) > 12):
                           break
                   else:
                       stable = 0
                   time.sleep(1.0)
-
               if last:
                   _SITE.update({"host": last, "home_url": last_full, "locked": True})
                   try:
@@ -7407,12 +6835,8 @@ jobs:
               else:
                   log_msg("SiteLock", "WARNING: could not read the address bar / URL never stabilised. Link clicking DISABLED (fail-closed); scrolling/reading only.")
               return _SITE["locked"]
-
-
           def _site_host_now(edge_window):
               return parse_url_host(get_current_url(edge_window))
-
-
           def _set_clipboard_and_paste(edge_window, url):
               try:
                   import tkinter
@@ -7433,8 +6857,6 @@ jobs:
                   return True
               except Exception:
                   return False
-
-
           def _escape_for_send_keys(s):
               out = []
               for ch in s:
@@ -7445,8 +6867,6 @@ jobs:
                   else:
                       out.append(ch)
               return "".join(out)
-
-
           def navigate_to_url(edge_window, url):
               try:
                   edge_window.set_focus()
@@ -7460,17 +6880,13 @@ jobs:
               send_keys(_escape_for_send_keys(url), pause=0.01)
               time.sleep(0.2)
               send_keys('{ENTER}')
-
-
           def recover_to_site(edge_window, label="Recover"):
               """Back to the locked host: history back -> close stray tab -> navigate home."""
               if not _SITE["locked"]:
                   return True
-
               def on_site():
                   host, _ = _site_host_now(edge_window)
                   return host == _SITE["host"], host
-
               for i in range(2):
                   try:
                       edge_window.set_focus()
@@ -7483,7 +6899,6 @@ jobs:
                   log_msg("SiteLock", f"[{label}] history-back #{i + 1}: now on '{host}' ({'OK' if ok else 'still off-site'})")
                   if ok:
                       return True
-
               try:
                   tabs = len(edge_window.descendants(control_type="TabItem"))
               except Exception:
@@ -7498,7 +6913,6 @@ jobs:
                   log_msg("SiteLock", f"[{label}] closed stray tab ({tabs} tabs were open): now on '{host}' ({'OK' if ok else 'still off-site'})")
                   if ok:
                       return True
-
               log_msg("SiteLock", f"[{label}] navigating straight to home URL {_SITE['home_url']}")
               navigate_to_url(edge_window, _SITE["home_url"])
               surf_sleep(random.uniform(2.2, 3.2))
@@ -7506,8 +6920,6 @@ jobs:
               ok, host = on_site()
               log_msg("SiteLock", f"[{label}] after direct navigation: on '{host}' ({'OK' if ok else 'FAILED'})")
               return ok
-
-
           def site_sentinel(edge_window, label="Sentinel"):
               """True when still on the locked host (or when it cannot be checked). Recovers when off-site."""
               if not _SITE["locked"] or not _SITE["readable"]:
@@ -7518,12 +6930,6 @@ jobs:
               log_msg("SiteLock", f"[{label}] LEFT THE SITE: now on '{host}' (locked: '{_SITE['host']}'). Recovering...")
               SURF_STATS["escapes_recovered"] += 1
               return recover_to_site(edge_window, label)
-
-
-          # ---------------------------------------------------------------------------
-          # Link finder (site-lock aware): every candidate's destination is classified
-          # BEFORE clicking. Off-site, file, mailto/javascript links are never clicked.
-          # ---------------------------------------------------------------------------
           def get_link_href(el):
               for getter in (lambda e: e.iface_value.CurrentValue, lambda e: e.legacy_properties().get("Value")):
                   try:
@@ -7533,8 +6939,6 @@ jobs:
                   except Exception:
                       continue
               return None
-
-
           def classify_href(href):
               """'same' | 'off' | 'bad' | 'unknown' (destination cannot be read)."""
               if not href:
@@ -7548,13 +6952,11 @@ jobs:
               if FILE_EXT_RE.search(low.split("#")[0]):
                   return "bad"
               if "://" not in h and (h.startswith("/") or h.startswith("?") or "." not in h.split("/")[0]):
-                  return "same"       # relative link -> same host by definition
+                  return "same"
               host, _ = parse_url_host(h)
               if host is None or host == "__internal__":
                   return "unknown"
               return "same" if host == _SITE["host"] else "off"
-
-
           def _collect_link_candidates(edge_window, control_types, sw, sh):
               found = []
               for ct in control_types:
@@ -7582,18 +6984,14 @@ jobs:
                       except Exception:
                           continue
               return found
-
-
           def find_and_interact_middle_or_downside(edge_window, speed=1.0, overshoot_prob=0.1):
               """Clicks ONE same-site link. Returns a dict describing the click, or None."""
               if not _SITE["locked"] or not _SITE["readable"]:
                   log_msg("LinkFinder", "Site lock inactive (address bar unreadable) -> link clicking disabled for safety.")
                   return None
-
               sw, sh = pyautogui.size()
               t0 = time.time()
               log_msg("LinkFinder", f"Scanning for links on '{_SITE['host']}' (middle/lower page area)...")
-
               cands = _collect_link_candidates(edge_window, ["Hyperlink"], sw, sh)
               same = [c for c in cands if c["status"] == "same"]
               unknown = [c for c in cands if c["status"] == "unknown"]
@@ -7601,7 +6999,6 @@ jobs:
                   cands += _collect_link_candidates(edge_window, ["Button", "MenuItem", "TabItem"], sw, sh)
                   same = [c for c in cands if c["status"] == "same"]
                   unknown = [c for c in cands if c["status"] == "unknown"]
-
               off = [c for c in cands if c["status"] == "off"]
               bad = [c for c in cands if c["status"] == "bad"]
               SURF_STATS["links_rejected_offsite"] += len(off)
@@ -7610,7 +7007,6 @@ jobs:
                                     f"REJECTED off-site={len(off)} file/mailto/js={len(bad)}")
               for c in off[:3]:
                   log_msg("LinkFinder", f"  rejected off-site: '{c['label'][:35]}' -> {(c['href'] or '')[:80]}")
-
               pool, mode = [], ""
               if same:
                   safe = [c for c in same if c["safe_kw"]]
@@ -7622,12 +7018,10 @@ jobs:
               if not pool:
                   log_msg("LinkFinder", "No safe same-site link available right now.")
                   return None
-
               pool.sort(key=lambda x: x["cy"], reverse=True)
               chosen = random.choice(pool[:min(10, len(pool))])
               _CLICKED_LABELS.add(chosen["label"])
               log_msg("LinkFinder", f"Chosen: '{chosen['label'][:40]}' ({chosen['type']}) -> {(chosen['href'] or 'dest unknown')[:80]} [{mode}]")
-
               human_smooth_move(chosen["cx"], chosen["cy"], speed=speed, overshoot_prob=overshoot_prob)
               surf_sleep(random.uniform(0.25, 0.9))
               clicked = False
@@ -7641,11 +7035,6 @@ jobs:
                   pyautogui.click(chosen["cx"], chosen["cy"])
               log_msg("LinkFinder", "Clicked.")
               return {"label": chosen["label"], "href": chosen["href"], "status": chosen["status"]}
-
-
-          # ---------------------------------------------------------------------------
-          # Action picker: weighted by persona, shaped by session phase, anti-repetition
-          # ---------------------------------------------------------------------------
           def pick_action(profile, phase, history, clicks_executed, depth, remaining, link_allowed=True, safe_mode=False):
               w = dict(profile["weights"])
               w["idle"] = w.get("idle", 0.0) + profile["idle_prob"] * 0.5
@@ -7671,16 +7060,12 @@ jobs:
               if not keys:
                   return "scroll"
               return random.choices(keys, weights=[w[k] for k in keys])[0]
-
-
           def write_surf_flag(name, text):
               try:
                   with open(os.path.join(tempfile.gettempdir(), name), "w") as f:
                       f.write(text)
               except Exception:
                   pass
-
-
           def refresh_edge_window(desktop, old_window):
               """Re-acquire the Edge window if the handle went stale."""
               global _ADDR_CTRL
@@ -7701,8 +7086,6 @@ jobs:
               except Exception:
                   pass
               return old_window
-
-
           def _reset_surf_state():
               global _ADDR_CTRL
               _ADDR_CTRL = None
@@ -7710,30 +7093,21 @@ jobs:
               for k in SURF_STATS:
                   SURF_STATS[k] = 0
               _SITE.update({"host": None, "home_url": None, "short_host": None, "locked": False, "readable": False})
-
-
           def _surf_body(desktop, edge_window, profile, clock, duration_kind):
               sw, sh = pyautogui.size()
               speed = profile["speed"]
               ovs = profile["overshoot_prob"]
-
-              # ---- page load + site lock (counts against the 180s cap) ----
-              # Generous timeouts: pre-surf dwell already settled the initial page;
-              # these cover subpage navigations mid-session which can be slower.
               wait_for_page_to_fully_load(edge_window, timeout=30)
               lock_site(edge_window, globals().get("TARGET_URL", ""), max_wait=25)
               link_allowed = _SITE["locked"] and _SITE["readable"]
-
               log_msg("HumanSurf", "Initial landing glance. User observing top content...")
               human_reading_pause(min_s=profile["glance"] * 0.8, max_s=profile["glance"] * 1.4, parked_prob=0.3)
-
               if surf_remaining() > 5:
                   log_msg("HumanSurf", "Beginning first natural scroll down into middle content...")
                   p = human_natural_scroll("down", random.choice(["short", "medium"]), ovs, speed)
                   log_msg("Scroll", describe_scroll_params(p))
                   SURF_STATS["scroll"] += 1
                   human_reading_pause(profile["pause_min"], profile["pause_max"])
-
               clicks_executed = 0
               subpage_depth = 0
               subpage_entered_time = 0.0
@@ -7743,18 +7117,14 @@ jobs:
               err_streak = 0
               safe_mode = False
               next_sentinel = time.time() + random.uniform(6, 10)
-
               while surf_remaining() > 1.0:
                   remaining = surf_remaining()
                   frac = clock.elapsed() / clock.total
                   phase = "early" if frac < 0.25 else ("late" if frac > 0.75 else "mid")
-
                   try:
                       edge_window.set_focus()
                   except Exception:
                       edge_window = refresh_edge_window(desktop, edge_window)
-
-                  # ---- periodic site sentinel (catches JS redirects / popups / ad hops) ----
                   if time.time() >= next_sentinel and remaining > 6:
                       next_sentinel = time.time() + random.uniform(7, 13)
                       try:
@@ -7762,9 +7132,7 @@ jobs:
                               subpage_depth = 0
                       except Exception as e:
                           log_msg("SiteLock", f"Sentinel error: {e}")
-
                   tag = f"[t={clock.elapsed():.0f}/{clock.total}s|{phase}]"
-
                   try:
                       if (not footer_done and frac > 0.45 and remaining > 20 and random.random() < profile["footer_prob"] * 0.25):
                           footer_done = True
@@ -7777,11 +7145,9 @@ jobs:
                           history.append("scroll")
                           err_streak = 0
                           continue
-
                       action = pick_action(profile, phase, history, clicks_executed, subpage_depth, remaining,
                                            link_allowed=link_allowed, safe_mode=safe_mode)
                       history.append(action)
-
                       if action == "scroll":
                           direction = "down" if random.random() < profile["down_scroll_prob"] else "up"
                           if profile["scroll_speed"] == "fast":
@@ -7798,31 +7164,25 @@ jobs:
                               p = human_natural_scroll(direction, intensity, ovs, speed)
                               log_msg("HumanSurf", f"{tag} Scroll -> {describe_scroll_params(p)}")
                               SURF_STATS["scroll"] += 1
-
                       elif action == "scroll_back":
                           p = human_natural_scroll("up", random.choice(["short", "medium"]), ovs, speed)
                           log_msg("HumanSurf", f"{tag} Re-reading: scroll back -> {describe_scroll_params(p)}")
                           human_reading_pause(profile["pause_min"], profile["pause_max"])
                           SURF_STATS["scroll_back"] += 1
-
                       elif action == "read":
                           human_reading_pause(profile["pause_min"], profile["pause_max"])
                           SURF_STATS["read"] += 1
-
                       elif action == "keyscroll":
                           direction = "down" if random.random() < profile["down_scroll_prob"] else "up"
                           style = human_key_scroll(direction)
                           log_msg("HumanSurf", f"{tag} Keyboard scroll {direction.upper()} ({style})")
                           SURF_STATS["keyscroll"] += 1
-
                       elif action == "select":
                           human_text_selection_simulation()
                           SURF_STATS["select"] += 1
-
                       elif action == "idle":
                           if human_idle_away(profile):
                               SURF_STATS["idle"] += 1
-
                       elif action == "link":
                           log_msg("HumanSurf", f"{tag} Link interaction ({clicks_executed + 1}/{profile['link_click_target']})...")
                           pre_raw = get_current_url(edge_window)
@@ -7849,16 +7209,13 @@ jobs:
                                   human_reading_pause(max(2.5, profile["pause_min"]), max(5.0, profile["pause_max"]))
                               else:
                                   log_msg("HumanSurf", f"{tag} Click did not change the page (in-page element).")
-
-                      else:  # rove
+                      else:
                           rx = random.randint(int(sw * 0.15), int(sw * 0.85))
                           ry = random.randint(int(sh * 0.30), int(sh * 0.80))
                           log_msg("HumanSurf", f"{tag} Eye-tracking mouse move to ({rx}, {ry})...")
                           human_smooth_move(rx, ry, speed=speed, overshoot_prob=ovs)
                           surf_sleep(random.uniform(0.5, 1.4))
                           SURF_STATS["rove"] += 1
-
-                      # ---- back navigation once the subpage has been inspected long enough ----
                       if subpage_depth > 0 and (time.time() - subpage_entered_time) > current_stay and surf_remaining() > 10:
                           if random.random() < 0.75:
                               log_msg("HumanSurf", f"[t={clock.elapsed():.0f}/{clock.total}s] Subpage inspected. Navigating Back (Alt + Left Arrow)...")
@@ -7869,7 +7226,6 @@ jobs:
                               subpage_depth = max(0, subpage_depth - 1)
                               SURF_STATS["back_nav"] += 1
                               site_sentinel(edge_window, "after-back")
-
                       err_streak = 0
                   except Exception as e:
                       err_streak += 1
@@ -7879,17 +7235,12 @@ jobs:
                           safe_mode = True
                           log_msg("HumanSurf", "Too many consecutive errors -> SAFE MODE (scroll/read only, no link clicks).")
                       surf_sleep(1.0)
-
                   surf_sleep(random.uniform(0.5, 1.4))
-
-              # final guard: make sure the session ends on the locked site
               try:
                   site_sentinel(edge_window, "final")
               except Exception:
                   pass
               return clicks_executed
-
-
           def run_human_surfing_simulation(desktop, edge_window, profile_tag="P1"):
               global _SURF_CLOCK
               _reset_surf_state()
@@ -7897,10 +7248,8 @@ jobs:
               session_duration, duration_kind = sample_session_duration(profile)
               _SURF_CLOCK = SurfClock(session_duration)
               clock = _SURF_CLOCK
-
               write_surf_flag("surf_duration.txt", str(clock.total))
               write_surf_flag("surf_start.txt", str(int(time.time())))
-
               log_msg("HumanSurf", "============================================================")
               log_msg("HumanSurf", f" VISITOR PROFILE LOADED: [{profile['profile_id']}] {profile['archetype'].upper()}")
               log_msg("HumanSurf", "============================================================")
@@ -7908,7 +7257,6 @@ jobs:
               log_msg("HumanSurf", f"Behaviour      : link target={profile['link_click_target']} | subpage stay~{profile['subpage_stay']:.0f}s | select={profile['text_select_prob']:.0%} | idle={profile['idle_prob']:.0%} | keyboard-scroll={profile['key_scroll_prob']:.0%} | footer-dive={profile['footer_prob']:.0%}")
               log_msg("HumanSurf", f"Runtime window : {profile['duration_min']}-{profile['duration_max']}s (hard cap {SURF_HARD_CAP_SEC}s)")
               log_msg("HumanSurf", f"SESSION RUNTIME ASSIGNED: {clock.total}s [{duration_kind}] (includes page load + site lock)")
-
               clicks_executed = 0
               try:
                   clicks_executed = _surf_body(desktop, edge_window, profile, clock, duration_kind)
@@ -7933,16 +7281,7 @@ jobs:
                   log_msg("HumanSurf", f" Links    : {clicks_executed} followed (target {profile['link_click_target']}) | Back-navs: {SURF_STATS['back_nav']}")
                   log_msg("HumanSurf", f" Actions  : {SURF_STATS}")
                   log_msg("HumanSurf", "============================================================")
-
-
-          # ---------------------------------------------------------------------------
-          # SCROLL-ONLY SESSION (click path with the Scroll checkmark, or surf path when
-          # only Scroll is ticked): scrolls up and down on the page that was opened.
-          # Every single scroll uses freshly randomised parameters.
-          # ---------------------------------------------------------------------------
-          SCROLL_SESSION_RANGE = (45, 95)   # total runtime incl. page load, seconds (never above the 180s hard cap)
-
-
+          SCROLL_SESSION_RANGE = (45, 95)
           def run_scroll_session(desktop, edge_window):
               global _SURF_CLOCK
               _reset_surf_state()
@@ -7957,15 +7296,12 @@ jobs:
               downs = ups = pauses = keys = errors = 0
               try:
                   wait_for_page_to_fully_load(edge_window, timeout=30)
-                  # Lock the site host for scroll sessions too so the sentinel can
-                  # catch and recover from any accidental navigation outside the domain.
                   lock_site(edge_window, globals().get("TARGET_URL", ""), max_wait=20)
                   human_reading_pause(min_s=random.uniform(1.0, 2.0), max_s=random.uniform(2.5, 4.5), parked_prob=0.3)
                   next_sentinel_scroll = time.time() + random.uniform(8, 14)
                   while surf_remaining() > 1.0:
                       frac = clock.elapsed() / clock.total
                       try:
-                          # Periodic site sentinel: catch off-site drift during scroll sessions
                           if time.time() >= next_sentinel_scroll and surf_remaining() > 5:
                               next_sentinel_scroll = time.time() + random.uniform(8, 14)
                               try:
@@ -7977,7 +7313,7 @@ jobs:
                           except Exception:
                               edge_window = refresh_edge_window(desktop, edge_window)
                           roll = random.random()
-                          p_down = max(0.2, 0.75 - 0.55 * frac)         # mostly down early, mostly up late
+                          p_down = max(0.2, 0.75 - 0.55 * frac)
                           if roll < 0.68:
                               direction = "down" if random.random() < p_down else "up"
                               intensity = random.choices(["short", "medium", "long"], weights=[3, 4, 2])[0]
@@ -8014,30 +7350,24 @@ jobs:
                       pass
                   write_surf_flag("surf_done.flag", "done")
                   log_msg("Scroll", f"SCROLL SESSION COMPLETE: {actual:.1f}s of {clock.total}s | down={downs} up={ups} pauses={pauses} keyboard={keys} errors={errors}")
-
           def opera_one_post_install_sequence(opera_window, software_type="opera_one"):
               log_msg("PostInstall-OP1", "=== Opera One Post-Install Sequence Starting ===")
               desktop = Desktop(backend="uia")
-
               log_msg("PostInstall-OP1", "STEP 1: Waiting 25 seconds for Opera One to initialize...")
               for s in range(1, 26):
                   log_msg("PostInstall-OP1", f"  Init wait: {s}/25s...")
                   time.sleep(1)
-
               log_msg("PostInstall-OP1", "STEP 2: Locating Opera One window and maximizing...")
               desktop = Desktop(backend="uia")
               opera_window = robust_maximize_opera_window(desktop, software_type, label="step2")
               if opera_window is None:
                   log_msg("PostInstall-OP1", "STEP 2 WARNING: Could not find Opera window. Proceeding anyway...")
-
               log_msg("PostInstall-OP1", "STEP 3: Waiting 5 seconds after maximize...")
               for s in range(1, 6):
                   time.sleep(1)
-
               log_msg("PostInstall-OP1", "STEP 4: Settle wait (5 seconds)...")
               for s in range(1, 6):
                   time.sleep(1)
-
               sw, sh = pyautogui.size()
               cx, cy = sw // 2, sh // 2
               log_msg("PostInstall-OP1", f"STEP 5: Clicking center screen at ({cx}, {cy})...")
@@ -8048,11 +7378,9 @@ jobs:
                   pyautogui.click(cx, cy)
               except Exception as e:
                   log_msg("PostInstall-OP1", f"STEP 5 ERROR: {e}")
-
               log_msg("PostInstall-OP1", "STEP 6: Waiting 5 seconds...")
               for s in range(1, 6):
                   time.sleep(1)
-
               log_msg("PostInstall-OP1", "STEP 7: Clicking 'Next' 6 times...")
               for i in range(1, 7):
                   desktop = Desktop(backend="uia")
@@ -8063,7 +7391,6 @@ jobs:
                       keyword_list=OPERA_NEXT_KEYWORDS, label=f"NEXT-{i}", fallback_coords=fallback_next)
                   log_msg("PostInstall-OP1", f"  Next {i}/6 {'clicked' if clicked else 'fallback attempted'}.")
                   time.sleep(0.5)
-
               log_msg("PostInstall-OP1", "STEP 7b: Clicking 'Done'/'Finish'...")
               desktop = Desktop(backend="uia")
               opera_window = force_maximize_and_focus_target(desktop, opera_window, software_type, label="step7b-DONE")
@@ -8071,25 +7398,20 @@ jobs:
               fallback_done = (int(sw_now * 0.85), int(sh_now * 0.85))
               click_opera_button_multilingual(desktop, opera_window, software_type,
                   keyword_list=OPERA_DONE_KEYWORDS, label="DONE", fallback_coords=fallback_done)
-
               log_msg("PostInstall-OP1", "STEP 8: Waiting 5 seconds...")
               for s in range(1, 6):
                   time.sleep(1)
-
               log_msg("PostInstall-OP1", "STEP 8b: Backup keyboard navigation (Right Arrow x2)...")
               desktop = Desktop(backend="uia")
               opera_window = force_maximize_and_focus_target(desktop, opera_window, software_type, label="step8b")
               send_keys('{RIGHT}'); time.sleep(0.5)
               send_keys('{RIGHT}'); time.sleep(0.5)
-
               log_msg("PostInstall-OP1", "STEP 9: Pressing ENTER...")
               desktop = Desktop(backend="uia")
               opera_window = force_maximize_and_focus_target(desktop, opera_window, software_type, label="step9")
               send_keys('{ENTER}')
-
               log_msg("PostInstall-OP1", "STEP 10: Waiting 2 seconds...")
               time.sleep(2)
-
               log_msg("PostInstall-OP1", "STEP 11: Clicking 'Submit'...")
               desktop = Desktop(backend="uia")
               opera_window = force_maximize_and_focus_target(desktop, opera_window, software_type, label="step11-SUBMIT")
@@ -8097,11 +7419,9 @@ jobs:
               fallback_submit = (sw_now // 2, int(sh_now * 0.85))
               click_opera_button_multilingual(desktop, opera_window, software_type,
                   keyword_list=OPERA_SUBMIT_KEYWORDS, label="SUBMIT", fallback_coords=fallback_submit)
-
               log_msg("PostInstall-OP1", "STEP 12: Waiting 5 seconds...")
               for s in range(1, 6):
                   time.sleep(1)
-
               log_msg("PostInstall-OP1", "STEP 13: Starting TAB cycle sequence (10 cycles, start=6)...")
               tab_count = 6
               for cycle in range(1, 11):
@@ -8111,38 +7431,28 @@ jobs:
                   send_keys('^t')
                   log_msg("PostInstall-OP1", f"  Ctrl+T sent. Waiting 5 seconds...")
                   for s in range(1, 6): time.sleep(1)
-
                   log_msg("PostInstall-OP1", f"  Pressing TAB {tab_count} times...")
                   for i in range(1, tab_count + 1):
                       desktop = Desktop(backend="uia")
                       opera_window = force_maximize_and_focus_target(desktop, opera_window, software_type, label=f"cycle-TAB-{cycle}-{i}")
                       send_keys('{TAB}')
                       time.sleep(1)
-
                   desktop = Desktop(backend="uia")
                   opera_window = force_maximize_and_focus_target(desktop, opera_window, software_type, label=f"cycle-ENTER-{cycle}")
                   send_keys('{ENTER}')
-
                   step = random.choices([1, 2], weights=[0.6, 0.4], k=1)[0]
                   tab_count += step
-
                   if cycle < 10:
                       log_msg("PostInstall-OP1", f"  Waiting 5 seconds before next cycle...")
                       for s in range(1, 6): time.sleep(1)
-
               log_msg("PostInstall-OP1", "=== Opera One Post-Install Sequence Completed ===")
-
-
           def opera_gx_post_install_sequence(opera_window):
               log_msg("PostInstall-OPGX", "=== Opera GX Post-Install Sequence Starting ===")
               desktop = Desktop(backend="uia")
-
               opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label="init")
               time.sleep(0.5)
-
               sw, sh = pyautogui.size()
               cx, cy = sw // 2, sh // 2
-
               try:
                   opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label="pre-dblclick")
                   pyautogui.click(cx, cy); time.sleep(0.15)
@@ -8150,29 +7460,23 @@ jobs:
                   log_msg("PostInstall-OPGX", f"Double-click at ({cx}, {cy}) executed.")
               except Exception as e:
                   log_msg("PostInstall-OPGX", f"Double-click failed: {e}")
-
               time.sleep(random.uniform(2.0, 3.0))
-
               log_msg("PostInstall-OPGX", "Pressing TAB key 4 times...")
               for i in range(1, 5):
                   opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label=f"TAB4-{i}")
                   send_keys('{TAB}')
                   time.sleep(random.uniform(1.0, 2.0))
-
               log_msg("PostInstall-OPGX", "Pressing ENTER key 8 times...")
               for i in range(1, 9):
                   opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label=f"ENTER8-{i}")
                   send_keys('{ENTER}')
                   time.sleep(random.uniform(1.0, 2.0))
-
               time.sleep(random.uniform(2.0, 3.0))
-
               log_msg("PostInstall-OPGX", "Pressing TAB key 6 times...")
               for i in range(1, 7):
                   opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label=f"TAB6-{i}")
                   send_keys('{TAB}')
                   time.sleep(random.uniform(1.0, 2.0))
-
               opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label="post-TAB6-ENTER")
               send_keys('{ENTER}')
               log_msg("PostInstall-OPGX", "Waiting 5 seconds...")
@@ -8180,7 +7484,6 @@ jobs:
                   if s % 2 == 0:
                       opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label=f"wait5-{s}")
                   time.sleep(1)
-
               log_msg("PostInstall-OPGX", "Starting TAB cycle sequence (10 cycles, start=5)...")
               tab_count = 5
               for cycle in range(1, 11):
@@ -8191,107 +7494,75 @@ jobs:
                       opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label=f"TAB{tab_count}-{i}")
                       send_keys('{TAB}')
                       time.sleep(random.uniform(1.0, 2.0))
-
                   opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label=f"ENTER-{cycle}")
                   send_keys('{ENTER}')
                   step = random.choices([1, 2], weights=[0.6, 0.4], k=1)[0]
                   tab_count += step
-
                   if cycle < 10:
                       for s in range(1, 6):
                           if s % 2 == 0:
                               opera_window = force_maximize_and_focus_target(desktop, opera_window, "opera_gx", label=f"wait-{cycle}-{s}")
                           time.sleep(1)
-
               log_msg("PostInstall-OPGX", "=== Opera GX Post-Install Sequence Completed ===")
-
-
           def avg_post_install_sequence(avg_window):
               log_msg("PostInstall-AVG", "=== AVG Post-Install Sequence Starting ===")
               desktop = Desktop(backend="uia")
-
               avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label="init")
               time.sleep(0.5)
-
               sw, sh = pyautogui.size()
               cx, cy = sw // 2, sh // 2
-
               try:
                   avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label="pre-dblclick")
                   pyautogui.click(cx, cy); time.sleep(0.15)
                   pyautogui.click(cx, cy)
               except Exception as e:
                   log_msg("PostInstall-AVG", f"Double-click failed: {e}")
-
               log_msg("PostInstall-AVG", "Waiting 5 seconds...")
               for s in range(1, 6):
                   if s % 2 == 0:
                       avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label=f"init-wait-{s}")
                   time.sleep(1)
-
               tab_count = 6
               tab_ceiling = 17
-
               while tab_count <= tab_ceiling:
                   log_msg("PostInstall-AVG", f"--- Cycle: {tab_count} TAB presses ---")
                   avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label=f"pre-CtrlT-{tab_count}")
                   send_keys('^t')
-
                   for i in range(1, tab_count + 1):
                       avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label=f"TAB{tab_count}-{i}")
                       send_keys('{TAB}')
                       time.sleep(random.uniform(1.0, 2.0))
-
                   avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label=f"ENTER-{tab_count}")
                   send_keys('{ENTER}')
-
                   step = random.randint(1, 2)
                   tab_count += step
-
                   if tab_count <= tab_ceiling:
                       for s in range(1, 6):
                           if s % 2 == 0:
                               avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label=f"cycle-wait-{tab_count}-{s}")
                           time.sleep(1)
-
               log_msg("PostInstall-AVG", "=== AVG Post-Install Sequence Completed ===")
-
-
-          # =========================================================================
-          # LANDING REPORTER
-          # Reads (never clicks or types) the address bar of this job's Edge window and reports where the browser really is, after
-          # every redirect, so the dashboard can compare it with the link's "Intended domains".  A report is made when a page has
-          # settled (it stayed the same for a few seconds).  Each report is
-          #   - appended to %TEMP%\landing.log  (the PowerShell step copies it into the job log; the dashboard reads the job log), and
-          #   - pushed to the dashboard's /_ll endpoint (github.token auth by default; optional LL_TOKEN still supported).
-          # The dashboard decides tick / cross itself, so nothing about the expected site is needed here.
-          # =========================================================================
           import threading
-
           LAND_JOB = re.sub(r"[^0-9]", "", str(_CREDS.get("job_num", "") or ""))
           LAND_FILE = os.path.join(tempfile.gettempdir(), "landing.log")
           LAND_LL_URL = (os.environ.get("LL_URL") or "https://zero-trust.techxstudioyt.workers.dev/_ll").strip()
           LAND_LL_TOKEN = (os.environ.get("LL_TOKEN") or "").strip()
           LAND_GH_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
           LAND_REPO = os.environ.get("GITHUB_REPOSITORY", "")
-          LAND_POLL_SEC = 2.0             # how often the address bar is read
-          LAND_SETTLE_SEC = 6.0           # the same page must stay this long before it is reported
-          LAND_ENTRY_SETTLE_SEC = 25.0    # still on the short link's own host: wait longer (a redirect can be slow)
-          LAND_UNREADABLE_SEC = 40.0      # address bar never readable for this long: report that once
-          LAND_MAX = 10                   # reports per job (the last slot is kept for the final one)
+          LAND_POLL_SEC = 2.0
+          LAND_SETTLE_SEC = 6.0
+          LAND_ENTRY_SETTLE_SEC = 25.0
+          LAND_UNREADABLE_SEC = 40.0
+          LAND_MAX = 10
           LAND_ERR_TITLES = ["can't reach this page", "can\u2019t reach this page", "this site can't be reached", "err_",
                              "your connection isn't private", "dns_probe", "proxy server is refusing", "hmm, we can't reach"]
           _LAND = {"seen": [], "n": 0, "started": 0.0, "last_poll": 0.0, "fails": 0, "reads": 0, "key": None, "since": 0.0,
                    "emit_key": None, "entry": None, "unread_sent": False}
-
-
           def _land_split(full):
               m = re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://([^/?#]*)([^?#]*)", full or "")
               if not m:
                   return "", ""
               return _norm_host(m.group(1)), (m.group(2) or "/")
-
-
           def _land_entry_host():
               if _LAND["entry"] is None:
                   try:
@@ -8299,8 +7570,6 @@ jobs:
                   except Exception:
                       _LAND["entry"] = ""
               return _LAND["entry"]
-
-
           def land_read(edge_window):
               """What Edge shows right now: {st, host, path}. st = ok | error | blank.  None when the address bar cannot be read."""
               raw = get_current_url(edge_window)
@@ -8326,14 +7595,11 @@ jobs:
               if not host and st == "ok":
                   st = "blank"
               return {"st": st, "host": host or "", "path": path}
-
-
           def land_push(line):
               if not LAND_LL_URL:
                   return
               if not LAND_LL_TOKEN and not LAND_GH_TOKEN:
                   return
-
               def _go():
                   try:
                       import urllib.request
@@ -8358,8 +7624,6 @@ jobs:
                   threading.Thread(target=_go, daemon=False).start()
               except Exception:
                   pass
-
-
           def _land_write(line):
               try:
                   with open(LAND_FILE, "a", encoding="utf-8") as f:
@@ -8367,8 +7631,6 @@ jobs:
               except Exception as e:
                   log_msg("Landing", f"could not write {LAND_FILE}: {e}")
               land_push(line)
-
-
           def land_emit(cur, stage):
               """One report line about the page Edge is on: host, path and every host seen so far."""
               if not LAND_JOB:
@@ -8384,8 +7646,6 @@ jobs:
               _land_write(line)
               log_msg("Landing", f"report {_LAND['n']} ({stage}): {host}{path if host != '-' else ''} [{cur['st']}] hosts seen: {hosts or '-'}")
               return True
-
-
           def land_unreadable():
               """The address bar could not be read at all: one line so the dashboard can show 'not readable' instead of 'no data'."""
               if not LAND_JOB or _LAND["unread_sent"]:
@@ -8395,8 +7655,6 @@ jobs:
               line = "[LANDING-" + f"CHECK] job={LAND_JOB} n=99 step={step}s verdict=unreadable host=- path=- expected=- title="
               _land_write(line)
               log_msg("Landing", "address bar not readable - reported as 'unreadable'.")
-
-
           def landing_tick(edge_window):
               """Called from the main loop. Reads the page every few seconds and reports it once it has settled."""
               if not LAND_JOB:
@@ -8408,7 +7666,7 @@ jobs:
                   return
               _LAND["last_poll"] = now
               if USE_PROXY and PROXY_USER and not PROXY_AUTH_STATE.get("done"):
-                  return                      # the proxy sign-in prompt is still up: that is not a landing
+                  return
               cur = land_read(edge_window)
               if cur is None:
                   _LAND["fails"] = min(10, _LAND["fails"] + 1)
@@ -8432,8 +7690,6 @@ jobs:
                   return
               if land_emit(cur, "settled"):
                   _LAND["emit_key"] = key
-
-
           def landing_force(edge_window, stage):
               """Report the current page right now (site lock / end of a surf or scroll session), unless it was reported already."""
               if not LAND_JOB:
@@ -8450,25 +7706,19 @@ jobs:
                   return
               if land_emit(cur, stage):
                   _LAND["emit_key"] = key
-
-
           def handle_automation(software_type, action_mode, profile_tag="P1", timeout=450):
               desktop = Desktop(backend="uia")
               start_time = time.time()
               proxy_auth_time = start_time
-
               log_msg("UI-Engine", f"Started. Action: {action_mode.upper()} | Type: {software_type} | Profile: {profile_tag}")
               log_msg("UI-Engine", f"Target URL: {TARGET_URL}")
-
               if not TARGET_URL or TARGET_URL.strip() == "":
                   log_msg("UI-Engine", "FATAL: TARGET_URL is empty. Exiting.")
                   sys.exit(1)
-
               log_msg("UI-Engine", "Booting Edge via verified launcher...")
               if not verify_edge_launch(TARGET_URL, EDGE_EXE, PROXY_SERVER, USE_PROXY, LANG_CODE, ACCEPT_LANG, APPLY_MASKING, TZ_IANA):
                   log_msg("UI-Engine", "FATAL: Could not verify Edge launch. Exiting.")
                   sys.exit(1)
-
               download_clicked = False
               download_started = False
               last_dl_click_time = time.time()
@@ -8478,39 +7728,29 @@ jobs:
               download_click_attempts = 0
               MAX_DOWNLOAD_CLICK_ATTEMPTS = 5
               last_download_reattempt_time = 0
-
               smart_link_interstitial_done = False
               smart_link_interstitial_time = 0
-
-              # Generic page-load gate (all software types)
               page_ready = False
               page_ready_time = 0
               page_ready_checked = False
-
-              # adfxsmrt (AdFoc-style) interstitial state
               adfx_continue_clicked = False
               adfx_continue_attempts = 0
               adfx_interstitial_dl_clicked = False
               adfx_secondary_dl_attempted = False
               extension_cta_clicked = False
-
               sentinel_path = os.path.join(tempfile.gettempdir(), "download_done.flag")
               installer_executed_sentinel = os.path.join(tempfile.gettempdir(), "installer_executed.flag")
               download_windows_closed = False
-
               actual_software = software_type
               sentinel_read_done = False
-
               opera_one_installer_executed_time = None
               opera_one_post_install_done = False
               opera_gx_installer_executed_time = None
               opera_gx_post_install_done = False
               avg_installer_executed_time = None
               avg_post_install_done = False
-
               last_interference_sweep = 0
               INTERFERENCE_SWEEP_INTERVAL = 2
-
               last_auth_inject_time = 0
               AUTH_INJECT_COOLDOWN = 8
               last_auth_scan = 0
@@ -8518,19 +7758,16 @@ jobs:
               last_late_check = 0
               LATE_VALVE_INTERVAL = 6
               _reset_proxy_auth_state()
-
               surf_simulation_executed = False
               opera_onboarding_handled = False
               last_opera_onboarding_try = 0
               OPERA_ONBOARD_RETRY_COOLDOWN = 10
-
               while time.time() - start_time < timeout:
                   try:
                       desktop = Desktop(backend="uia")
                       edge_window = None
                       opera_window = None
                       avg_window = None
-
                       for window in desktop.windows(visible_only=True):
                           wt = window.window_text()
                           if not wt: continue
@@ -8541,14 +7778,12 @@ jobs:
                                   opera_window = window
                           if "AVG" in wt:
                               avg_window = window
-
                       if action_mode == "install" and download_clicked and not download_started:
                           if time.time() - last_dl_click_time > 120:
                               log_msg("Timeout", "120 seconds since download click with no download. Aborting.")
                               with open(os.path.join(tempfile.gettempdir(), "abort_install.flag"), "w") as f:
                                   f.write("abort")
                               sys.exit(0)
-
                       if edge_window and action_mode == 'install':
                           wt_check = (edge_window.window_text() or "").strip()
                           elapsed_total = time.time() - start_time
@@ -8558,7 +7793,6 @@ jobs:
                               proxy_auth_time = time.time()
                               _reset_proxy_auth_state()
                               continue
-
                       if edge_window and action_mode == 'install':
                           if detect_edge_error(edge_window):
                               log_msg("EdgeError", "FATAL: Proxy/Connection error detected! Relaunching Edge...")
@@ -8574,7 +7808,6 @@ jobs:
                               download_windows_closed = False
                               time.sleep(2)
                               continue
-
                       now = time.time()
                       if edge_window:
                           try:
@@ -8584,7 +7817,6 @@ jobs:
                       if now - last_interference_sweep >= INTERFERENCE_SWEEP_INTERVAL:
                           dismiss_interference_windows(desktop, software_type, label="continuous")
                           last_interference_sweep = now
-
                       if (opera_window and not opera_onboarding_handled
                               and (now - last_opera_onboarding_try) >= OPERA_ONBOARD_RETRY_COOLDOWN):
                           last_opera_onboarding_try = now
@@ -8594,13 +7826,6 @@ jobs:
                               opera_onboarding_handled = bool(cleared)
                           except Exception as e:
                               log_msg("OperaOnboard", f"dismiss_opera_onboarding exception: {e}")
-
-                      # =======================================================
-                      # PROXY AUTH - ONE-SHOT.
-                      # Once credentials were submitted (or the page loaded with no prompt,
-                      # i.e. the proxy is already authenticated) this block never types
-                      # credentials again. Web page text boxes are never touched.
-                      # =======================================================
                       if USE_PROXY:
                           if not PROXY_AUTH_STATE["done"]:
                               if now - last_auth_scan >= AUTH_SCAN_INTERVAL:
@@ -8619,7 +7844,6 @@ jobs:
                                                   auth_injected_this_tick = True
                                                   break
                                   except Exception: pass
-
                                   if not auth_injected_this_tick and edge_window:
                                       try:
                                           if _edge_has_proxy_prompt(edge_window):
@@ -8628,7 +7852,6 @@ jobs:
                                               if inject_proxy_auth(edge_window, label="edge-ui"):
                                                   auth_injected_this_tick = True
                                       except Exception: pass
-
                                   if auth_injected_this_tick:
                                       last_auth_inject_time = now
                                       proxy_auth_time = time.time()
@@ -8645,7 +7868,6 @@ jobs:
                                       else:
                                           PROXY_AUTH_STATE["page_ok_ticks"] = 0
                           else:
-                              # Late-prompt valve: ONLY a prompt that names the proxy host, a few times, for a short while.
                               age = now - PROXY_AUTH_STATE["done_time"]
                               if age <= LATE_PROMPT_WINDOW_SEC and PROXY_AUTH_STATE["late_reinjects"] < LATE_REINJECT_MAX:
                                   if now - last_late_check >= LATE_VALVE_INTERVAL:
@@ -8663,7 +7885,6 @@ jobs:
                               elif not PROXY_AUTH_STATE["valve_logged"]:
                                   PROXY_AUTH_STATE["valve_logged"] = True
                                   log_msg("ProxyAuth", "Late-prompt window closed: proxy credential injection is fully disabled for the rest of this task.")
-
                       if not download_windows_closed and os.path.exists(sentinel_path):
                           log_msg("Sentinel", "Download flag detected. Initiating Edge cleanup sequence...")
                           for attempt in range(1, 8):
@@ -8674,7 +7895,6 @@ jobs:
                           download_windows_closed = True
                           download_started = True
                           edge_window = None
-
                       if not sentinel_read_done and os.path.exists(installer_executed_sentinel):
                           try:
                               with open(installer_executed_sentinel, "r") as f:
@@ -8684,7 +7904,6 @@ jobs:
                                       log_msg("UI-Engine", f"Actual software resolved from sentinel: {actual_software}")
                           except Exception: pass
                           sentinel_read_done = True
-
                       if action_mode == "install":
                           if actual_software == "opera_one" and not opera_one_post_install_done:
                               if opera_one_installer_executed_time is None and sentinel_read_done:
@@ -8694,7 +7913,6 @@ jobs:
                                   log_msg("PostInstall-OP1", "25s threshold reached. Launching Opera One post-install.")
                                   opera_one_post_install_sequence(opera_window, software_type=actual_software)
                                   opera_one_post_install_done = True
-
                           if actual_software == "opera_gx" and not opera_gx_post_install_done:
                               if opera_gx_installer_executed_time is None and sentinel_read_done:
                                   opera_gx_installer_executed_time = time.time()
@@ -8703,7 +7921,6 @@ jobs:
                                   log_msg("PostInstall-OPGX", "40s threshold reached. Launching Opera GX post-install.")
                                   opera_gx_post_install_sequence(opera_window)
                                   opera_gx_post_install_done = True
-
                           if actual_software == "avg" and not avg_post_install_done:
                               if avg_installer_executed_time is None and sentinel_read_done:
                                   avg_installer_executed_time = time.time()
@@ -8712,7 +7929,6 @@ jobs:
                                   log_msg("PostInstall-AVG", "60s threshold reached. Launching AVG post-install.")
                                   avg_post_install_sequence(avg_window)
                                   avg_post_install_done = True
-
                       if edge_window:
                           try:
                               for btn in edge_window.descendants(control_type="Button"):
@@ -8726,13 +7942,8 @@ jobs:
                                           break
                                       except Exception: pass
                           except Exception: pass
-
-                      # -------------------------------------------------------
-                      # PAGE LOAD GATE — never hunt CTAs on a half-loaded page
-                      # -------------------------------------------------------
                       if edge_window and not page_ready:
                           elapsed_boot = time.time() - proxy_auth_time
-                          # Give proxy auth a short head-start, then enforce readiness
                           if elapsed_boot > 12:
                               try:
                                   edge_window.set_focus()
@@ -8745,17 +7956,11 @@ jobs:
                           else:
                               time.sleep(0.5)
                               continue
-
-                      # -------------------------------------------------------
-                      # adfxsmrt interstitial handling (AdFoc-style pages)
-                      # -------------------------------------------------------
                       if edge_window and software_type == "adfxsmrt" and page_ready:
                           since_ready = time.time() - page_ready_time
-                          # Mandatory extra dwell so the interstitial fully paints
                           if since_ready < 12:
                               time.sleep(0.5)
                               continue
-
                           if action_mode in ("click", "surf"):
                               if not adfx_continue_clicked:
                                   log_msg("Adfx", f"{since_ready:.1f}s after ready — Continue-to-file with unlock-timer retries")
@@ -8763,7 +7968,6 @@ jobs:
                                       dismiss_password_save_dialog(edge_window)
                                   except Exception:
                                       pass
-                                  # Handles: click -> optional "your file unlocks in Xs" -> wait -> re-click Continue
                                   if activate_adfx_continue_with_retries(edge_window, max_attempts=6):
                                       adfx_continue_clicked = True
                                       smart_link_interstitial_done = True
@@ -8774,7 +7978,6 @@ jobs:
                                       log_msg("Adfx", "Continue flow incomplete — will retry on next loop")
                                       time.sleep(2)
                                       continue
-
                           elif action_mode == "install":
                               if not adfx_interstitial_dl_clicked:
                                   log_msg("Adfx", f"{since_ready:.1f}s after ready — clicking interstitial Download CTA")
@@ -8800,7 +8003,6 @@ jobs:
                               elif (adfx_interstitial_dl_clicked and not adfx_secondary_dl_attempted
                                     and (time.time() - last_dl_click_time) > 18
                                     and not download_started):
-                                  # Possibly redirected to a product page (Opera One / GX / other)
                                   try:
                                       cur = (get_current_url(edge_window) or "").lower()
                                   except Exception:
@@ -8810,13 +8012,11 @@ jobs:
                                       dismiss_password_save_dialog(edge_window)
                                   except Exception:
                                       pass
-                                  # Extension path on product page
                                   if try_click_extension_install(edge_window):
                                       extension_cta_clicked = True
                                       adfx_secondary_dl_attempted = True
                                       log_msg("Adfx", "Extension install CTA handled on secondary page")
                                   else:
-                                      # Wait a bit more if still loading product page
                                       wait_for_page_ready(edge_window, min_wait=2, max_wait=12, stable_needed=2)
                                       time.sleep(5)
                                       robust_click_download_button(edge_window, software_type)
@@ -8824,10 +8024,6 @@ jobs:
                                       download_click_attempts += 1
                                       last_download_reattempt_time = time.time()
                                       last_dl_click_time = time.time()
-
-                      # -------------------------------------------------------
-                      # Classic xsmrt smart-link interstitial (NOT adfxsmrt)
-                      # -------------------------------------------------------
                       if edge_window and software_type == "opera_smart_link":
                           elapsed = time.time() - proxy_auth_time
                           if not smart_link_interstitial_done and page_ready and elapsed > 15:
@@ -8838,10 +8034,8 @@ jobs:
                                       dismiss_password_save_dialog(edge_window)
                                   except Exception:
                                       pass
-                                  # One robust activation: large card / center click / single TAB+ENTER
                                   ok = click_smart_link_interstitial(edge_window)
                                   log_msg("SmartLink", f"Interstitial activate result={ok}")
-                                  # Brief settle; if still on gate host, one more single attempt
                                   time.sleep(2.0)
                                   try:
                                       cur = (get_current_url(edge_window) or "").lower()
@@ -8864,10 +8058,6 @@ jobs:
                               smart_link_interstitial_done = True
                               smart_link_interstitial_time = time.time()
                               proxy_auth_time = time.time()
-
-                      # =======================================================
-                      # POST-LOAD BEHAVIOUR (click + surf pathways): surf / scroll / none
-                      # =======================================================
                       if action_mode in ("surf", "click"):
                           if software_type == "adfxsmrt":
                               if not adfx_continue_clicked:
@@ -8883,7 +8073,6 @@ jobs:
                               elif action_mode == "click" and time.time() - smart_link_interstitial_time < 15:
                                   time.sleep(1)
                                   continue
-
                           if POST_BEHAVIOR in ("surf", "scroll"):
                               elapsed_surf = time.time() - proxy_auth_time
                               if not surf_simulation_executed and elapsed_surf > 6 and edge_window:
@@ -8915,24 +8104,16 @@ jobs:
                                       run_scroll_session(desktop, edge_window)
                                   log_msg("UI-Engine", "Post-load behaviour complete. Terminating python loop cleanly.")
                                   sys.exit(0)
-
                           time.sleep(1)
                           continue
-
-                      # =======================================================
-                      # INSTALL PATHWAY HANDLING (generic + opera + adfx + extensions)
-                      # =======================================================
                       can_click_download = True
                       if software_type == "opera_smart_link":
                           if not smart_link_interstitial_done or (time.time() - smart_link_interstitial_time < 15):
                               can_click_download = False
                       if software_type == "adfxsmrt":
-                          # Interstitial CTA handled above; secondary product page handled above
                           can_click_download = False
                       if not page_ready:
                           can_click_download = False
-
-                      # Extension install attempt for non-adfx install jobs (Chrome Web Store style pages)
                       if (edge_window and action_mode == "install" and page_ready
                               and software_type in ("opera_smart_link", "dynamic_opera")
                               and not extension_cta_clicked and not download_clicked
@@ -8942,12 +8123,10 @@ jobs:
                               download_clicked = True
                               last_dl_click_time = time.time()
                               log_msg("ExtInstall", "Extension CTA path engaged")
-
                       if (edge_window and action_mode == "install" and can_click_download
                               and software_type in ["opera_gx", "opera_one", "ad_mvn",
                                                     "dynamic_opera", "opera_smart_link", "avg"]):
                           elapsed = time.time() - proxy_auth_time
-
                           if not download_clicked and elapsed > 30:
                               log_msg("DL-Engine", f"{elapsed:.1f}s elapsed. PRIMARY: Initiating download button detection...")
                               try: edge_window.set_focus()
@@ -8956,21 +8135,17 @@ jobs:
                                   dismiss_password_save_dialog(edge_window)
                               except Exception:
                                   pass
-
-                              # Prefer extension CTA if page is an extension listing
                               if try_click_extension_install(edge_window):
                                   extension_cta_clicked = True
                                   download_clicked = True
                               else:
                                   robust_click_download_button(edge_window, software_type)
                                   download_clicked = True
-
                               download_click_attempts = 1
                               last_dl_click_time = time.time()
                               last_download_reattempt_time = time.time()
                               keep_mouse_step = 0
                               keep_mouse_last_try = 0
-
                           elif (download_clicked and not download_started
                                 and download_click_attempts < MAX_DOWNLOAD_CLICK_ATTEMPTS
                                 and (time.time() - last_download_reattempt_time) > 20
@@ -8987,7 +8162,6 @@ jobs:
                               robust_click_download_button(edge_window, software_type)
                               download_click_attempts += 1
                               last_download_reattempt_time = time.time()
-
                       if download_clicked and not keep_mouse_sequence_done and edge_window:
                           elapsed_since_dl = now - last_dl_click_time
                           if elapsed_since_dl >= 5 and keep_mouse_step < 4:
@@ -8998,7 +8172,6 @@ jobs:
                                   time.sleep(0.5)
                                   send_keys('^j')
                                   time.sleep(1.5)
-
                                   clicked_keep = False
                                   try:
                                       for btn in edge_window.descendants(control_type="Button"):
@@ -9010,16 +8183,13 @@ jobs:
                                                   clicked_keep = True
                                                   break
                                   except Exception: pass
-
                                   if clicked_keep:
                                       keep_mouse_sequence_done = True
                                       download_started = True
                                   else:
                                       keep_mouse_last_try = time.time()
-
                           if keep_mouse_step >= 4 and not keep_mouse_sequence_done:
                               keep_mouse_sequence_done = True
-
                       if edge_window and action_mode == "install":
                           add_ext_btns = edge_window.descendants(control_type="Button", title="Add extension")
                           if add_ext_btns:
@@ -9042,11 +8212,9 @@ jobs:
                                           break
                                       except Exception as e:
                                           log_msg("Extension", f"Failed to click '{btn_name}': {e}")
-
                   except Exception:
                       pass
                   time.sleep(1)
-
           if __name__ == "__main__":
               software_choice_raw = sys.argv[1] if len(sys.argv) > 1 else "01. Opera OfferGate - Ahmad"
               software_type = sys.argv[2] if len(sys.argv) > 2 else "opera_one"

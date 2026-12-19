@@ -4145,7 +4145,7 @@ jobs:
 
       - name: "Dismiss Privacy Settings OOBE"
         id: dismiss_privacy
-        if: env.LIVE_SKIP != '1'
+        if: ${{ env.LIVE_SKIP != '1' && matrix.os == 'windows-11-arm' }}
         shell: pwsh
         timeout-minutes: 2
         env:
@@ -4155,115 +4155,224 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           function LL([string]$m) {
-            $u='https://zero-trust.techxstudioyt.workers.dev/_ll'
-            $t=if($env:GITHUB_TOKEN){$env:GITHUB_TOKEN}elseif($env:GH_TOKEN){$env:GH_TOKEN}else{''}
-            if(-not $t -or -not $env:GITHUB_RUN_ID){return}
-            $h=@{Authorization="Bearer $t";'X-GitHub-Repo'=$env:GITHUB_REPOSITORY;'X-GitHub-Run-Id'=$env:GITHUB_RUN_ID;'Content-Type'='application/json';'User-Agent'='gh-actions-livelog'}
-            try{Invoke-RestMethod -Uri $u -Method Post -Headers $h -Body (@{run_id=$env:GITHUB_RUN_ID;repo=$env:GITHUB_REPOSITORY;job=$env:JOB_NUM;line=$m}|ConvertTo-Json -Compress) -TimeoutSec 5|Out-Null}catch{}
-          }
-          function Get-Cands {
-            $hints=@('privacy settings','choose privacy','confidentialit','datenschutz','privacidad','impostazioni sulla privacy')
-            $procs=@('SystemSettings','ApplicationFrameHost','UserOOBE','OOBENetworkConnectionFlow','WWAHost')
-            $out=@()
-            foreach($p in Get-Process -EA SilentlyContinue){
-              if($p.MainWindowHandle -eq 0){continue}
-              $title=''; try{$title=[string]$p.MainWindowTitle}catch{}
-              $hit=$false
-              foreach($h in $hints){ if($title -and $title.ToLower().Contains($h)){ $hit=$true; break } }
-              if(-not $hit -and ($procs -contains $p.ProcessName) -and ($p.ProcessName -in @('SystemSettings','ApplicationFrameHost','UserOOBE'))){ $hit=$true }
-              if($hit){ $out += [pscustomobject]@{Id=$p.Id;Name=$p.ProcessName;Title=$title;Hwnd=$p.MainWindowHandle} }
+            $u = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
+            $t = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
+            if (-not $t -or -not $env:GITHUB_RUN_ID) { return }
+            $h = @{
+              Authorization = "Bearer $t"
+              'X-GitHub-Repo' = $env:GITHUB_REPOSITORY
+              'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID
+              'Content-Type' = 'application/json'
+              'User-Agent' = 'gh-actions-livelog'
             }
-            $out
+            $body = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $env:JOB_NUM; line = $m } | ConvertTo-Json -Compress
+            try { Invoke-RestMethod -Uri $u -Method Post -Headers $h -Body $body -TimeoutSec 5 | Out-Null } catch {}
           }
-          function Click-UIA([int]$pid) {
-            try{Add-Type -AssemblyName UIAutomationClient -EA Stop; Add-Type -AssemblyName UIAutomationTypes -EA Stop}catch{return $false}
-            try{
-              $root=[System.Windows.Automation.AutomationElement]::RootElement
-              $cond=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$pid)
-              $win=$root.FindFirst([System.Windows.Automation.TreeScope]::Children,$cond)
-              if(-not $win){ $win=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$cond) }
-              if(-not $win){return $false}
-              $names=@('Next','Accept','Suivant','Weiter','Aceptar','Avanti','OK','Continue','Agree')
-              foreach($n in $names){
-                $nc=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,$n)
-                $tc=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
-                $btn=$win.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.AndCondition($nc,$tc)))
-                if($btn){ try{ $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Write-Host "[Privacy] UIA clicked '$n'"; return $true }catch{} }
+
+          function Get-Cands {
+            $hints = @('privacy settings', 'choose privacy', 'confidentialit', 'datenschutz', 'privacidad')
+            $hostNames = @('SystemSettings', 'ApplicationFrameHost', 'UserOOBE', 'OOBENetworkConnectionFlow', 'WWAHost')
+            $out = @()
+            foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
+              if ($p.MainWindowHandle -eq 0) { continue }
+              $title = ''
+              try { $title = [string]$p.MainWindowTitle } catch {}
+              $hit = $false
+              foreach ($h in $hints) {
+                if ($title -and $title.ToLower().Contains($h)) { $hit = $true; break }
               }
-              $all=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)))
-              foreach($b in $all){ $n=''; try{$n=$b.Current.Name}catch{}; if($n -match '(?i)next|accept|agree|continue|suivant|weiter'){ try{ $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Write-Host "[Privacy] UIA fuzzy '$n'"; return $true }catch{} } }
-            }catch{ Write-Host "[Privacy] UIA err: $($_.Exception.Message)" }
-            $false
+              if (-not $hit -and ($hostNames -contains $p.ProcessName) -and ($p.ProcessName -in @('SystemSettings', 'ApplicationFrameHost', 'UserOOBE'))) {
+                $hit = $true
+              }
+              if ($hit) {
+                $out += [pscustomobject]@{ Id = $p.Id; Name = $p.ProcessName; Title = $title; Hwnd = [int64]$p.MainWindowHandle }
+              }
+            }
+            return $out
           }
-          function Click-Mouse([IntPtr]$hwnd) {
-            if($hwnd -eq [IntPtr]::Zero){return $false}
-            try{
-              if(-not ('Win32P' -as [type])){
-                Add-Type @"
-using System; using System.Runtime.InteropServices;
-public class Win32P {
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(int f,int dx,int dy,int c,int e);
-  public const int DOWN=0x02, UP=0x04;
-  [StructLayout(LayoutKind.Sequential)] public struct RECT{public int L,T,R,B;}
-}
-"@
+
+          function Click-UIA([int]$procId) {
+            try {
+              Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+              Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+            } catch { return $false }
+            try {
+              $root = [System.Windows.Automation.AutomationElement]::RootElement
+              $cond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $procId)
+              $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+              if (-not $win) {
+                $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
               }
-              [Win32P]::SetForegroundWindow($hwnd)|Out-Null; Start-Sleep -Milliseconds 250
-              $r=New-Object Win32P+RECT
-              if(-not [Win32P]::GetWindowRect($hwnd,[ref]$r)){return $false}
-              $w=$r.R-$r.L; $h=$r.B-$r.T
-              $pts=@(@{X=$r.L+[int]($w*0.82);Y=$r.T+[int]($h*0.90)},@{X=$r.L+[int]($w*0.88);Y=$r.T+[int]($h*0.88)},@{X=$r.R-80;Y=$r.B-45})
-              foreach($p in $pts){
-                [Win32P]::SetCursorPos($p.X,$p.Y)|Out-Null; Start-Sleep -Milliseconds 60
-                [Win32P]::mouse_event([Win32P]::DOWN,0,0,0,0); Start-Sleep -Milliseconds 30
-                [Win32P]::mouse_event([Win32P]::UP,0,0,0,0); Start-Sleep -Milliseconds 350
+              if (-not $win) { return $false }
+              $names = @('Next', 'Accept', 'Suivant', 'Weiter', 'Aceptar', 'Avanti', 'OK', 'Continue', 'Agree')
+              foreach ($n in $names) {
+                $nc = New-Object System.Windows.Automation.PropertyCondition(
+                  [System.Windows.Automation.AutomationElement]::NameProperty, $n)
+                $tc = New-Object System.Windows.Automation.PropertyCondition(
+                  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                  [System.Windows.Automation.ControlType]::Button)
+                $btn = $win.FindFirst(
+                  [System.Windows.Automation.TreeScope]::Descendants,
+                  (New-Object System.Windows.Automation.AndCondition($nc, $tc)))
+                if ($btn) {
+                  try {
+                    $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Write-Host "[Privacy] UIA clicked '$n'"
+                    return $true
+                  } catch {}
+                }
               }
-              Write-Host "[Privacy] Mouse-clicked Next zone on HWND $hwnd"
+              $all = $win.FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                  [System.Windows.Automation.ControlType]::Button)))
+              foreach ($b in $all) {
+                $n = ''
+                try { $n = $b.Current.Name } catch {}
+                if ($n -match '(?i)next|accept|agree|continue|suivant|weiter') {
+                  try {
+                    $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Write-Host "[Privacy] UIA fuzzy '$n'"
+                    return $true
+                  } catch {}
+                }
+              }
+            } catch {
+              Write-Host "[Privacy] UIA err: $($_.Exception.Message)"
+            }
+            return $false
+          }
+
+          function Click-Mouse([int64]$hwndVal) {
+            if ($hwndVal -eq 0) { return $false }
+            # Avoid @" "@ here-string (breaks YAML). Use single-quoted TypeDefinition.
+            $code = 'using System;using System.Runtime.InteropServices;public class Win32P{ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(int f,int dx,int dy,int c,int e); public const int DOWN=0x02,UP=0x04; [StructLayout(LayoutKind.Sequential)] public struct RECT{ public int L,T,R,B; } }'
+            try {
+              if (-not ('Win32P' -as [type])) { Add-Type -TypeDefinition $code -ErrorAction Stop }
+            } catch {
+              try { Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue } catch {}
+            }
+            try {
+              $hwnd = [IntPtr]$hwndVal
+              [Win32P]::SetForegroundWindow($hwnd) | Out-Null
+              Start-Sleep -Milliseconds 250
+              $r = New-Object Win32P+RECT
+              if (-not [Win32P]::GetWindowRect($hwnd, [ref]$r)) { return $false }
+              $w = $r.R - $r.L
+              $h = $r.B - $r.T
+              $pts = @(
+                @{ X = $r.L + [int]($w * 0.82); Y = $r.T + [int]($h * 0.90) },
+                @{ X = $r.L + [int]($w * 0.88); Y = $r.T + [int]($h * 0.88) },
+                @{ X = $r.R - 80; Y = $r.B - 45 }
+              )
+              foreach ($p in $pts) {
+                [Win32P]::SetCursorPos($p.X, $p.Y) | Out-Null
+                Start-Sleep -Milliseconds 60
+                [Win32P]::mouse_event([Win32P]::DOWN, 0, 0, 0, 0)
+                Start-Sleep -Milliseconds 30
+                [Win32P]::mouse_event([Win32P]::UP, 0, 0, 0, 0)
+                Start-Sleep -Milliseconds 350
+              }
+              Write-Host "[Privacy] Mouse-clicked Next zone on HWND $hwndVal"
               return $true
-            }catch{ Write-Host "[Privacy] Mouse err: $($_.Exception.Message)"; return $false }
+            } catch {
+              Write-Host "[Privacy] Mouse err: $($_.Exception.Message)"
+              return $false
+            }
           }
+
           function Kill-Hosts {
-            foreach($n in @('SystemSettings','UserOOBE','OOBENetworkConnectionFlow','Windows10UpgraderApp')){
-              Get-Process -Name $n -EA SilentlyContinue | ForEach-Object {
+            foreach ($n in @('SystemSettings', 'UserOOBE', 'OOBENetworkConnectionFlow', 'Windows10UpgraderApp')) {
+              Get-Process -Name $n -ErrorAction SilentlyContinue | ForEach-Object {
                 Write-Host "[Privacy] Kill $($_.ProcessName) PID $($_.Id)" -ForegroundColor Magenta
-                Stop-Process -Id $_.Id -Force -EA SilentlyContinue
+                Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
               }
             }
           }
 
-          Write-Host "========== PRIVACY OOBE DISMISSAL ==========" -ForegroundColor Cyan
-          LL "[Privacy] Dismiss started (post-Getscreen)"
-          $deadline=(Get-Date).AddSeconds(50); $attempt=0; $cleared=$false
-          while((Get-Date) -lt $deadline){
-            $attempt++; $cands=@(Get-Cands)
-            if($cands.Count -eq 0){ Write-Host "[Privacy] Clear (attempt $attempt)" -ForegroundColor Green; LL "[Privacy] Clear"; $cleared=$true; break }
-            $c=$cands[0]
+          Write-Host "========== PRIVACY OOBE DISMISSAL (windows-11-arm only) ==========" -ForegroundColor Cyan
+          LL "[Privacy] Dismiss started (post-Getscreen, win11-arm)"
+          $deadline = (Get-Date).AddSeconds(50)
+          $attempt = 0
+          $cleared = $false
+          while ((Get-Date) -lt $deadline) {
+            $attempt++
+            $cands = @(Get-Cands)
+            if ($cands.Count -eq 0) {
+              Write-Host "[Privacy] Clear (attempt $attempt)" -ForegroundColor Green
+              LL "[Privacy] Clear"
+              $cleared = $true
+              break
+            }
+            $c = $cands[0]
             Write-Host "[Privacy] #$attempt PID=$($c.Id) Name=$($c.Name) Title='$($c.Title)'" -ForegroundColor Yellow
             LL "[Privacy] Found $($c.Name) PID $($c.Id)"
-            if(Click-UIA $c.Id){ Start-Sleep 1; if((@(Get-Cands)).Count -eq 0){ $cleared=$true; break } }
-            if(Click-Mouse ([IntPtr]$c.Hwnd)){ Start-Sleep 1; if((@(Get-Cands)).Count -eq 0){ $cleared=$true; break } }
-            try{ $wsh=New-Object -ComObject WScript.Shell; if($wsh.AppActivate($c.Id)){ 1..6|%{ $wsh.SendKeys('{TAB}'); Start-Sleep -Milliseconds 50 }; $wsh.SendKeys('{ENTER}'); Start-Sleep 0.4; $wsh.SendKeys('{ENTER}'); Write-Host "[Privacy] SendKeys done" } }catch{}
-            Start-Sleep 1
-            if((@(Get-Cands)).Count -eq 0){ $cleared=$true; break }
-            if($attempt -ge 3){ Kill-Hosts; try{Stop-Process -Id $c.Id -Force -EA SilentlyContinue}catch{}; Start-Sleep 2; if((@(Get-Cands)).Count -eq 0){ $cleared=$true; break } }
+            if (Click-UIA $c.Id) {
+              Start-Sleep -Seconds 1
+              if ((@(Get-Cands)).Count -eq 0) { $cleared = $true; break }
+            }
+            if (Click-Mouse $c.Hwnd) {
+              Start-Sleep -Seconds 1
+              if ((@(Get-Cands)).Count -eq 0) { $cleared = $true; break }
+            }
+            try {
+              $wsh = New-Object -ComObject WScript.Shell
+              if ($wsh.AppActivate($c.Id)) {
+                1..6 | ForEach-Object { $wsh.SendKeys('{TAB}'); Start-Sleep -Milliseconds 50 }
+                $wsh.SendKeys('{ENTER}')
+                Start-Sleep -Milliseconds 400
+                $wsh.SendKeys('{ENTER}')
+                Write-Host "[Privacy] SendKeys done"
+              }
+            } catch {}
+            Start-Sleep -Seconds 1
+            if ((@(Get-Cands)).Count -eq 0) { $cleared = $true; break }
+            if ($attempt -ge 3) {
+              Kill-Hosts
+              try { Stop-Process -Id $c.Id -Force -ErrorAction SilentlyContinue } catch {}
+              Start-Sleep -Seconds 2
+              if ((@(Get-Cands)).Count -eq 0) { $cleared = $true; break }
+            }
           }
-          if(-not $cleared){ Write-Host "[Privacy] Final kill sweep" -ForegroundColor Red; LL "[Privacy] Final kill"; Kill-Hosts; Get-Cands|%{ try{Stop-Process -Id $_.Id -Force -EA SilentlyContinue}catch{} }; Start-Sleep 2; $cleared=((@(Get-Cands)).Count -eq 0) }
-          if($cleared){ "PRIVACY_CLEARED=true" | Out-File $env:GITHUB_ENV -Append -Encoding utf8; Write-Host "[Privacy] SUCCESS" -ForegroundColor Green; LL "[Privacy] SUCCESS" }
-          else{ "PRIVACY_CLEARED=false" | Out-File $env:GITHUB_ENV -Append -Encoding utf8; Write-Host "[Privacy] Unconfirmed – continuing" -ForegroundColor Yellow; LL "[Privacy] Unconfirmed continue" }
-          Start-Sleep 2
+          if (-not $cleared) {
+            Write-Host "[Privacy] Final kill sweep" -ForegroundColor Red
+            LL "[Privacy] Final kill"
+            Kill-Hosts
+            Get-Cands | ForEach-Object {
+              try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch {}
+            }
+            Start-Sleep -Seconds 2
+            $cleared = ((@(Get-Cands)).Count -eq 0)
+          }
+          if ($cleared) {
+            "PRIVACY_CLEARED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "[Privacy] SUCCESS" -ForegroundColor Green
+            LL "[Privacy] SUCCESS"
+          } else {
+            "PRIVACY_CLEARED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "[Privacy] Unconfirmed - continuing" -ForegroundColor Yellow
+            LL "[Privacy] Unconfirmed continue"
+          }
+          Start-Sleep -Seconds 2
 
-      - name: "Gate – privacy dialog clear"
-        if: env.LIVE_SKIP != '1'
+      - name: "Gate - privacy dialog clear"
+        if: ${{ env.LIVE_SKIP != '1' && matrix.os == 'windows-11-arm' }}
         shell: pwsh
         timeout-minutes: 1
         run: |
-          foreach($n in @('SystemSettings','UserOOBE')){ Get-Process -Name $n -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue }
-          Get-Process -EA SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains('privacy settings') } | ForEach-Object { Stop-Process -Id $_.Id -Force -EA SilentlyContinue }
-          Write-Host "Gate passed – continuing" -ForegroundColor Green
-
+          foreach ($n in @('SystemSettings', 'UserOOBE')) {
+            Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+          Get-Process -ErrorAction SilentlyContinue |
+            Where-Object {
+              $_.MainWindowHandle -ne 0 -and
+              $_.MainWindowTitle -and
+              $_.MainWindowTitle.ToLower().Contains('privacy settings')
+            } |
+            ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+          Write-Host "Gate passed - continuing" -ForegroundColor Green
 
       - name: Setup Auto-Downloader, Surfer & Software Installation
         if: env.LIVE_SKIP != '1'

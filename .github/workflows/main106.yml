@@ -79,7 +79,7 @@ on:
         description: 'Clicks'
         required: true
         type: string
-        default: '150'
+        default: '50'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -146,12 +146,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'd2fc4ad0-498b-489e-87e8-b12aa1b58a5b'
+        default: '3d26b89a-65d8-4b8a-9fd2-bfc5739aa94f'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -173,7 +173,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'France'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -195,7 +195,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'France'
+        default: 'Italy'
       proxy_type:
         description: 'Proxy Type'
         required: true

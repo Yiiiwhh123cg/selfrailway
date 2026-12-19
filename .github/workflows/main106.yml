@@ -254,8 +254,6 @@ jobs:
         shell: python
         env:
           INPUTS: ${{ toJSON(inputs) }}
-          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
-          LL_TOKEN: ${{ secrets.LL_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
@@ -264,17 +262,9 @@ jobs:
 
           cfg = json.loads(os.environ["INPUTS"])
           if int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")) > 1:
-              ll = (os.environ.get("LL_URL") or "https://zero-trust.techxstudioyt.workers.dev/_ll").strip()
-              url = urljoin(ll if ll.endswith("/") else ll + "/", "../run/%s/plan" % os.environ["GITHUB_RUN_ID"])
-              # Prefer absolute plan URL from /_ll root
-              if "/_ll" in ll:
-                  url = ll.split("/_ll")[0].rstrip("/") + "/run/%s/plan" % os.environ["GITHUB_RUN_ID"]
-              else:
-                  url = urljoin(ll, "/run/%s/plan" % os.environ["GITHUB_RUN_ID"])
+              worker_root = "https://zero-trust.techxstudioyt.workers.dev"
+              url = worker_root + "/run/%s/plan" % os.environ["GITHUB_RUN_ID"]
               headers = {"User-Agent": "live-plan"}
-              tok = (os.environ.get("LL_TOKEN") or "").strip()
-              if tok:
-                  headers["X-LL-Token"] = tok
               ght = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
               if ght:
                   headers["Authorization"] = "Bearer " + ght
@@ -1985,8 +1975,6 @@ jobs:
         shell: python
         continue-on-error: true
         env:
-          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
-          LL_TOKEN: ${{ secrets.LL_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           LINK_TABLE: ${{ needs.prepare_matrix.outputs.link_table }}
@@ -1998,19 +1986,17 @@ jobs:
           import os, re, json, time, urllib.request
           from urllib.parse import urljoin
 
-          base = os.environ.get("LL_URL", "").strip()
-          token = os.environ.get("LL_TOKEN", "").strip()
+          worker_root = "https://zero-trust.techxstudioyt.workers.dev"
           gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
-          if not base or not (token or gh_token):
-              print("::error::Live runner controls are unavailable: set LL_TOKEN or provide GITHUB_TOKEN.")
+          if not gh_token:
+              print("::error::Built-in GITHUB_TOKEN is unavailable; check workflow permissions.")
               raise SystemExit(1)
-          root = urljoin(base, "/run/%s/" % os.environ["GITHUB_RUN_ID"])
+          root = worker_root + "/run/%s/" % os.environ["GITHUB_RUN_ID"]
           job = os.environ.get("TASK_IDX")
           headers = {"User-Agent": "live-plan", "Content-Type": "application/json",
                      "X-GitHub-Repo": os.environ.get("GITHUB_REPOSITORY", ""),
                      "X-GitHub-Run-Id": os.environ.get("GITHUB_RUN_ID", "")}
-          if token: headers["X-LL-Token"] = token
-          if gh_token: headers["Authorization"] = "Bearer " + gh_token
+          headers["Authorization"] = "Bearer " + gh_token
 
           def call(op, body=None):
               for attempt in range(3):
@@ -4109,59 +4095,35 @@ jobs:
           JOB_NUM: ${{ matrix.task_index }}
           EXPECTED_DEST: ${{ env.LIVE_DEST == '-' && ' ' || env.LIVE_DEST || matrix.expected_dest }}
           APPLY_MASKING: ${{ env.LIVE_MASK || fromJSON(needs.load_inputs.outputs.cfg).apply_masking }}
-          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
-          LL_TOKEN: ${{ secrets.LL_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
-              # No repo secrets required: defaults to the Zero Trust Worker /_ll and auths with github.token.
-              $url = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
+              $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
               $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
-              $llTok = if ($env:LL_TOKEN) { $env:LL_TOKEN.Trim() } else { '' }
-              if (-not $llTok -and -not $ghTok) {
-                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] no GITHUB_TOKEN / LL_TOKEN — live log is off' }
-                  return
-              }
-              $isBin = $Line -match 'Payload binary found'
-              $isLand = $Line -match '\[LANDING-'
+              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
+              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-')
               if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-              if (-not $Force -and -not $isBin -and -not $isLand) {
-                  if ($script:LL_Fails -ge 5) { return }
-                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
-              }
+              if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
               $script:LL_Last = [datetime]::UtcNow
-              $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
-              if ($llTok) { $headers['X-LL-Token'] = $llTok }
-              if ($ghTok) {
-                  $headers['Authorization'] = "Bearer $ghTok"
-                  if ($env:GITHUB_REPOSITORY) { $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY }
-                  if ($env:GITHUB_RUN_ID) { $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID }
+              $headers = @{
+                  'Authorization' = "Bearer $ghTok"
+                  'X-GitHub-Repo' = $env:GITHUB_REPOSITORY
+                  'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID
+                  'Content-Type' = 'application/json'
+                  'User-Agent' = 'gh-actions-livelog'
               }
-              $payload = @{
-                  run_id = $env:GITHUB_RUN_ID
-                  job    = $Job
-                  line   = $Line
-                  repo   = $env:GITHUB_REPOSITORY
-              } | ConvertTo-Json -Compress
-              $ok = $false
-              foreach ($attempt in 1..3) {
+              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
+              for ($attempt = 1; $attempt -le 2; $attempt++) {
                   try {
                       Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8 | Out-Null
-                      $ok = $true
-                      break
+                      $script:LL_Fails = 0
+                      return
                   } catch {
-                      if ($attempt -ge 3) {
-                          $script:LL_Fails = 1 + $script:LL_Fails
-                          if ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed (try $attempt): $($_.Exception.Message)" }
-                      } else {
-                          Start-Sleep -Milliseconds (300 * $attempt)
-                      }
+                      $script:LL_Fails++
+                      if ($attempt -eq 1) { Start-Sleep -Milliseconds 250 }
+                      elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                   }
-              }
-              if ($ok) {
-                  $script:LL_Fails = 0
-                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host "[LiveLog] connected to dashboard ($url)" }
               }
           }
           Send-LiveLog "[Setup] Starting $($env:ACTION_MODE) session" -Force
@@ -7559,8 +7521,7 @@ jobs:
           import threading
           LAND_JOB = re.sub(r"[^0-9]", "", str(_CREDS.get("job_num", "") or ""))
           LAND_FILE = os.path.join(tempfile.gettempdir(), "landing.log")
-          LAND_LL_URL = (os.environ.get("LL_URL") or "https://zero-trust.techxstudioyt.workers.dev/_ll").strip()
-          LAND_LL_TOKEN = (os.environ.get("LL_TOKEN") or "").strip()
+          LIVE_LOG_ENDPOINT = "https://zero-trust.techxstudioyt.workers.dev/_ll"
           LAND_GH_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
           LAND_REPO = os.environ.get("GITHUB_REPOSITORY", "")
           LAND_POLL_SEC = 2.0
@@ -7610,9 +7571,7 @@ jobs:
                   st = "blank"
               return {"st": st, "host": host or "", "path": path}
           def land_push(line):
-              if not LAND_LL_URL:
-                  return
-              if not LAND_LL_TOKEN and not LAND_GH_TOKEN:
+              if not LAND_GH_TOKEN:
                   return
               def _go():
                   try:
@@ -7624,16 +7583,29 @@ jobs:
                           "repo": LAND_REPO or os.environ.get("GITHUB_REPOSITORY", ""),
                       }).encode("utf-8")
                       headers = {"Content-Type": "application/json", "User-Agent": "landing-report"}
-                      if LAND_LL_TOKEN:
-                          headers["X-LL-Token"] = LAND_LL_TOKEN
-                      if LAND_GH_TOKEN:
-                          headers["Authorization"] = "Bearer " + LAND_GH_TOKEN
-                          headers["X-GitHub-Repo"] = LAND_REPO or os.environ.get("GITHUB_REPOSITORY", "")
-                          headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
-                      req = urllib.request.Request(LAND_LL_URL, data=body, method="POST", headers=headers)
-                      urllib.request.urlopen(req, timeout=8).read()
+                      headers["Authorization"] = "Bearer " + LAND_GH_TOKEN
+                      headers["X-GitHub-Repo"] = LAND_REPO or os.environ.get("GITHUB_REPOSITORY", "")
+                      headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
+                      req = urllib.request.Request(LIVE_LOG_ENDPOINT, data=body, method="POST", headers=headers)
+                      last_error = None
+                      for attempt in range(3):
+                          try:
+                              with urllib.request.urlopen(req, timeout=8) as response:
+                                  response.read(2048)
+                              last_error = None
+                              break
+                          except urllib.error.HTTPError as e:
+                              last_error = e
+                              if e.code not in (408, 425, 429, 500, 502, 503, 504):
+                                  break
+                          except Exception as e:
+                              last_error = e
+                          if attempt < 2:
+                              time.sleep(0.25 * (attempt + 1))
+                      if last_error:
+                          log_msg("Landing", f"push to dashboard failed ({type(last_error).__name__}); job log still contains the report.")
                   except Exception as e:
-                      log_msg("Landing", f"push to the dashboard skipped ({type(e).__name__}); the job-log line still carries the report.")
+                      log_msg("Landing", f"push to dashboard skipped ({type(e).__name__}); job log still contains the report.")
               try:
                   threading.Thread(target=_go, daemon=False).start()
               except Exception:
@@ -8547,60 +8519,36 @@ jobs:
         if: "env.LIVE_SKIP != '1' && ((env.LIVE_ACTION || matrix.action_mode) == 'install')"
         shell: pwsh
         env:
-          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
-          LL_TOKEN: ${{ secrets.LL_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}
         run: |
           function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
-              # No repo secrets required: defaults to the Zero Trust Worker /_ll and auths with github.token.
-              $url = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
+              $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
               $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
-              $llTok = if ($env:LL_TOKEN) { $env:LL_TOKEN.Trim() } else { '' }
-              if (-not $llTok -and -not $ghTok) {
-                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] no GITHUB_TOKEN / LL_TOKEN — live log is off' }
-                  return
-              }
-              $isBin = $Line -match 'Payload binary found'
-              $isLand = $Line -match '\[LANDING-'
+              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
+              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-')
               if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-              if (-not $Force -and -not $isBin -and -not $isLand) {
-                  if ($script:LL_Fails -ge 5) { return }
-                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
-              }
+              if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
               $script:LL_Last = [datetime]::UtcNow
-              $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
-              if ($llTok) { $headers['X-LL-Token'] = $llTok }
-              if ($ghTok) {
-                  $headers['Authorization'] = "Bearer $ghTok"
-                  if ($env:GITHUB_REPOSITORY) { $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY }
-                  if ($env:GITHUB_RUN_ID) { $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID }
+              $headers = @{
+                  'Authorization' = "Bearer $ghTok"
+                  'X-GitHub-Repo' = $env:GITHUB_REPOSITORY
+                  'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID
+                  'Content-Type' = 'application/json'
+                  'User-Agent' = 'gh-actions-livelog'
               }
-              $payload = @{
-                  run_id = $env:GITHUB_RUN_ID
-                  job    = $Job
-                  line   = $Line
-                  repo   = $env:GITHUB_REPOSITORY
-              } | ConvertTo-Json -Compress
-              $ok = $false
-              foreach ($attempt in 1..3) {
+              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
+              for ($attempt = 1; $attempt -le 2; $attempt++) {
                   try {
                       Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8 | Out-Null
-                      $ok = $true
-                      break
+                      $script:LL_Fails = 0
+                      return
                   } catch {
-                      if ($attempt -ge 3) {
-                          $script:LL_Fails = 1 + $script:LL_Fails
-                          if ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed (try $attempt): $($_.Exception.Message)" }
-                      } else {
-                          Start-Sleep -Milliseconds (300 * $attempt)
-                      }
+                      $script:LL_Fails++
+                      if ($attempt -eq 1) { Start-Sleep -Milliseconds 250 }
+                      elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                   }
-              }
-              if ($ok) {
-                  $script:LL_Fails = 0
-                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host "[LiveLog] connected to dashboard ($url)" }
               }
           }
           Send-LiveLog "[Install] Running installer and post-install" -Force
@@ -8749,60 +8697,36 @@ jobs:
         shell: pwsh
         env:
           KEEP_ALIVE_INPUT: ${{ env.LIVE_KEEP || fromJSON(needs.load_inputs.outputs.cfg).keep_alive_duration }}
-          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
-          LL_TOKEN: ${{ secrets.LL_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}
         run: |
           function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
-              # No repo secrets required: defaults to the Zero Trust Worker /_ll and auths with github.token.
-              $url = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
+              $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
               $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
-              $llTok = if ($env:LL_TOKEN) { $env:LL_TOKEN.Trim() } else { '' }
-              if (-not $llTok -and -not $ghTok) {
-                  if (-not $script:LL_Warned) { $script:LL_Warned = $true; Write-Host '[LiveLog] no GITHUB_TOKEN / LL_TOKEN — live log is off' }
-                  return
-              }
-              $isBin = $Line -match 'Payload binary found'
-              $isLand = $Line -match '\[LANDING-'
+              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
+              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-')
               if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-              if (-not $Force -and -not $isBin -and -not $isLand) {
-                  if ($script:LL_Fails -ge 5) { return }
-                  if (([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
-              }
+              if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt 2) { return }
               $script:LL_Last = [datetime]::UtcNow
-              $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
-              if ($llTok) { $headers['X-LL-Token'] = $llTok }
-              if ($ghTok) {
-                  $headers['Authorization'] = "Bearer $ghTok"
-                  if ($env:GITHUB_REPOSITORY) { $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY }
-                  if ($env:GITHUB_RUN_ID) { $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID }
+              $headers = @{
+                  'Authorization' = "Bearer $ghTok"
+                  'X-GitHub-Repo' = $env:GITHUB_REPOSITORY
+                  'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID
+                  'Content-Type' = 'application/json'
+                  'User-Agent' = 'gh-actions-livelog'
               }
-              $payload = @{
-                  run_id = $env:GITHUB_RUN_ID
-                  job    = $Job
-                  line   = $Line
-                  repo   = $env:GITHUB_REPOSITORY
-              } | ConvertTo-Json -Compress
-              $ok = $false
-              foreach ($attempt in 1..3) {
+              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
+              for ($attempt = 1; $attempt -le 2; $attempt++) {
                   try {
                       Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8 | Out-Null
-                      $ok = $true
-                      break
+                      $script:LL_Fails = 0
+                      return
                   } catch {
-                      if ($attempt -ge 3) {
-                          $script:LL_Fails = 1 + $script:LL_Fails
-                          if ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed (try $attempt): $($_.Exception.Message)" }
-                      } else {
-                          Start-Sleep -Milliseconds (300 * $attempt)
-                      }
+                      $script:LL_Fails++
+                      if ($attempt -eq 1) { Start-Sleep -Milliseconds 250 }
+                      elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                   }
-              }
-              if ($ok) {
-                  $script:LL_Fails = 0
-                  if (-not $script:LL_Ok) { $script:LL_Ok = $true; Write-Host "[LiveLog] connected to dashboard ($url)" }
               }
           }
           Send-LiveLog "[KeepAlive] Runner online for $($env:KEEP_ALIVE_INPUT)" -Force
@@ -8819,16 +8743,12 @@ jobs:
         continue-on-error: true
         shell: pwsh
         env:
-          LL_URL: ${{ vars.LL_URL != '' && vars.LL_URL || 'https://zero-trust.techxstudioyt.workers.dev/_ll' }}
-          LL_TOKEN: ${{ secrets.LL_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          $base = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
-          if ($base -match '/_ll') { $root = $base -replace '/_ll.*$','' } else { $root = $base.TrimEnd('/') }
+          $root = 'https://zero-trust.techxstudioyt.workers.dev'
           $u = "$root/run/$($env:GITHUB_RUN_ID)/done"
           $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog'; 'X-GitHub-Repo' = $env:GITHUB_REPOSITORY; 'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID }
-          if ($env:LL_TOKEN) { $headers['X-LL-Token'] = $env:LL_TOKEN.Trim() }
           $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
           if ($ghTok) { $headers['Authorization'] = "Bearer $ghTok" }
           try {

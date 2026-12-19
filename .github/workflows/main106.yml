@@ -74,12 +74,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '1'
+        default: '5'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '0'
+        default: '50'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -146,12 +146,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'fa2b5b03-2598-40a1-8bbc-c0ae87b95f42'
+        default: 'ba3b36e3-5375-4e57-8181-772ca7cfba3f'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -195,7 +195,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Australia'
+        default: 'Italy'
       proxy_type:
         description: 'Proxy Type'
         required: true

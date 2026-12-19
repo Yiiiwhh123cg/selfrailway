@@ -1980,13 +1980,14 @@ jobs:
         id: dismiss_privacy
         if: env.LIVE_SKIP != '1'
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 2
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}
         run: |
-          function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
+          $ErrorActionPreference = "Continue"
+          function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM) {
               $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
               $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
               if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
@@ -1998,162 +1999,286 @@ jobs:
                   'User-Agent'      = 'gh-actions-livelog'
               }
               $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
-              try { Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 6 | Out-Null } catch {}
+              try { Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 5 | Out-Null } catch {}
           }
 
-          function Test-PrivacyDialogPresent {
-              $titles = @(
-                  "Choose privacy settings for your device",
-                  "Privacy settings",
-                  "Choose privacy settings",
-                  "Paramètres de confidentialité",
-                  "Datenschutzeinstellungen"
+          function Get-PrivacyCandidates {
+              $titleHints = @(
+                  "privacy settings", "choose privacy", "paramètres de confidentialité",
+                  "datenschutzeinstellungen", "configuración de privacidad", "impostazioni sulla privacy"
               )
-              Get-Process -ErrorAction SilentlyContinue |
-                  Where-Object {
-                      $_.MainWindowHandle -ne 0 -and
-                      ($titles | ForEach-Object { $_.MainWindowTitle -like "*$_*" })
+              $procNames = @(
+                  "SystemSettings", "ApplicationFrameHost", "UserOOBE", "Windows10UpgraderApp",
+                  "OOBENetworkConnectionFlow", "WWAHost", "ShellExperienceHost", "StartMenuExperienceHost"
+              )
+              $list = @()
+              foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
+                  if ($p.MainWindowHandle -eq 0) { continue }
+                  $title = ""
+                  try { $title = [string]$p.MainWindowTitle } catch {}
+                  $name  = $p.ProcessName
+                  $matchTitle = $false
+                  foreach ($h in $titleHints) {
+                      if ($title -and $title.ToLower().Contains($h)) { $matchTitle = $true; break }
                   }
+                  $matchProc = $procNames -contains $name
+                  # Also catch empty-title SystemSettings / ApplicationFrameHost which host the dialog
+                  if ($matchTitle -or ($matchProc -and ($name -in @("SystemSettings","ApplicationFrameHost","UserOOBE")))) {
+                      $list += [pscustomobject]@{
+                          Id = $p.Id
+                          Name = $name
+                          Title = $title
+                          Handle = $p.MainWindowHandle
+                      }
+                  }
+              }
+              return $list
           }
 
-          function Dismiss-PrivacyDialog {
-              param([int]$MaxSeconds = 90)
-
-              $deadline = (Get-Date).AddSeconds($MaxSeconds)
-              $attempt  = 0
-
-              Write-Host "========== PRIVACY OOBE DISMISSAL ==========" -ForegroundColor Cyan
-              Send-LiveLog "[Privacy] Starting aggressive dismissal of Windows privacy settings dialog"
-
-              $uiaAvailable = $false
+          function Invoke-UiaClickNext {
+              param($ProcessId)
               try {
                   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
                   Add-Type -AssemblyName UIAutomationTypes  -ErrorAction Stop
-                  $uiaAvailable = $true
+              } catch { return $false }
+
+              try {
+                  $root = [System.Windows.Automation.AutomationElement]::RootElement
+                  $cond = New-Object System.Windows.Automation.PropertyCondition(
+                              [System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$ProcessId)
+                  $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+                  if (-not $win) {
+                      # Sometimes the window is nested under ApplicationFrameHost
+                      $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+                  }
+                  if (-not $win) { return $false }
+
+                  $btnNames = @("Next","Accept","Suivant","Weiter","Aceptar","Avanti","OK","Continue","Agree")
+                  foreach ($bn in $btnNames) {
+                      $nameCond = New-Object System.Windows.Automation.PropertyCondition(
+                          [System.Windows.Automation.AutomationElement]::NameProperty, $bn)
+                      $typeCond = New-Object System.Windows.Automation.PropertyCondition(
+                          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                          [System.Windows.Automation.ControlType]::Button)
+                      $andCond = New-Object System.Windows.Automation.AndCondition($nameCond, $typeCond)
+                      $btn = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $andCond)
+                      if ($btn) {
+                          try {
+                              $pat = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                              $pat.Invoke()
+                              Write-Host "[Privacy] UIA clicked button '$bn'" -ForegroundColor Green
+                              return $true
+                          } catch {}
+                      }
+                  }
+
+                  # Fallback: any enabled Button whose name contains Next/Accept
+                  $allBtns = $win.FindAll(
+                      [System.Windows.Automation.TreeScope]::Descendants,
+                      (New-Object System.Windows.Automation.PropertyCondition(
+                          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                          [System.Windows.Automation.ControlType]::Button))
+                  )
+                  foreach ($b in $allBtns) {
+                      $n = ""
+                      try { $n = $b.Current.Name } catch {}
+                      if ($n -match "(?i)next|accept|agree|continue|suivant|weiter") {
+                          try {
+                              $pat = $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                              $pat.Invoke()
+                              Write-Host "[Privacy] UIA clicked fuzzy button '$n'" -ForegroundColor Green
+                              return $true
+                          } catch {}
+                      }
+                  }
               } catch {
-                  Write-Host "[Privacy] UIAutomation not available – will use SendKeys / kill" -ForegroundColor Yellow
+                  Write-Host "[Privacy] UIA error: $($_.Exception.Message)" -ForegroundColor DarkYellow
+              }
+              return $false
+          }
+
+          function Invoke-MouseClickNext {
+              param($Hwnd)
+              if (-not $Hwnd -or $Hwnd -eq 0) { return $false }
+              try {
+                  Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class Win32Click {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(int dwFlags, int dx, int dy, int cButtons, int dwExtraInfo);
+    public const int MOUSEEVENTF_LEFTDOWN = 0x02;
+    public const int MOUSEEVENTF_LEFTUP   = 0x04;
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+}
+"@ -ErrorAction Stop
+              } catch {
+                  # Type may already exist from a previous attempt
               }
 
-              while ((Get-Date) -lt $deadline) {
-                  $attempt++
-                  $dialogs = @(Test-PrivacyDialogPresent)
+              try {
+                  [Win32Click]::SetForegroundWindow([IntPtr]$Hwnd) | Out-Null
+                  Start-Sleep -Milliseconds 300
+                  $rect = New-Object Win32Click+RECT
+                  if (-not [Win32Click]::GetWindowRect([IntPtr]$Hwnd, [ref]$rect)) { return $false }
 
-                  if ($dialogs.Count -eq 0) {
-                      if ($attempt -eq 1) {
-                          Write-Host "[Privacy] No privacy dialog on first check – desktop is clear" -ForegroundColor Green
-                          Send-LiveLog "[Privacy] No dialog present"
-                      } else {
-                          Write-Host "[Privacy] Dialog cleared after $attempt attempts" -ForegroundColor Green
-                          Send-LiveLog "[Privacy] Cleared after $attempt attempts"
-                      }
-                      return $true
+                  # The blue "Next" button sits in the bottom-right area of the dialog
+                  $width  = $rect.Right - $rect.Left
+                  $height = $rect.Bottom - $rect.Top
+                  # Try several likely positions for the Next button
+                  $points = @(
+                      @{ X = $rect.Left + [int]($width * 0.82); Y = $rect.Top + [int]($height * 0.90) },
+                      @{ X = $rect.Left + [int]($width * 0.88); Y = $rect.Top + [int]($height * 0.88) },
+                      @{ X = $rect.Left + [int]($width * 0.75); Y = $rect.Top + [int]($height * 0.92) },
+                      @{ X = $rect.Right - 80; Y = $rect.Bottom - 45 }
+                  )
+                  foreach ($pt in $points) {
+                      [Win32Click]::SetCursorPos($pt.X, $pt.Y) | Out-Null
+                      Start-Sleep -Milliseconds 80
+                      [Win32Click]::mouse_event([Win32Click]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                      Start-Sleep -Milliseconds 40
+                      [Win32Click]::mouse_event([Win32Click]::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                      Start-Sleep -Milliseconds 400
                   }
-
-                  $proc = $dialogs[0]
-                  Write-Host "[Privacy] Attempt $attempt – found '$($proc.MainWindowTitle)' (PID $($proc.Id))" -ForegroundColor Yellow
-                  Send-LiveLog "[Privacy] Found dialog PID $($proc.Id) – dismissing"
-
-                  $success = $false
-
-                  # Method 1: UI Automation – click Next / Accept
-                  if ($uiaAvailable) {
-                      try {
-                          $root = [System.Windows.Automation.AutomationElement]::RootElement
-                          $cond = New-Object System.Windows.Automation.PropertyCondition(
-                                      [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
-                          $win  = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
-
-                          if ($win) {
-                              foreach ($btnName in @("Next", "Accept", "Suivant", "Weiter", "Aceptar")) {
-                                  $btnCond = New-Object System.Windows.Automation.AndCondition(
-                                      (New-Object System.Windows.Automation.PropertyCondition(
-                                          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                                          [System.Windows.Automation.ControlType]::Button)),
-                                      (New-Object System.Windows.Automation.PropertyCondition(
-                                          [System.Windows.Automation.AutomationElement]::NameProperty, $btnName))
-                                  )
-                                  $nextBtn = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-                                  if ($nextBtn) {
-                                      $inv = $nextBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-                                      $inv.Invoke()
-                                      Write-Host "[Privacy] Clicked '$btnName' via UI Automation" -ForegroundColor Green
-                                      $success = $true
-                                      break
-                                  }
-                              }
-                          }
-                      } catch {
-                          Write-Host "[Privacy] UIA failed: $($_.Exception.Message)" -ForegroundColor DarkYellow
-                      }
-                  }
-
-                  # Method 2: SendKeys (TAB to primary button + ENTER)
-                  if (-not $success) {
-                      try {
-                          $wsh = New-Object -ComObject WScript.Shell
-                          if ($wsh.AppActivate($proc.Id)) {
-                              Start-Sleep -Milliseconds 400
-                              1..10 | ForEach-Object { $wsh.SendKeys("{TAB}"); Start-Sleep -Milliseconds 70 }
-                              $wsh.SendKeys("{ENTER}")
-                              Start-Sleep -Milliseconds 700
-                              # Some builds show a second page
-                              $wsh.SendKeys("{ENTER}")
-                              Write-Host "[Privacy] Sent TAB+ENTER sequence" -ForegroundColor Green
-                              $success = $true
-                          }
-                      } catch {
-                          Write-Host "[Privacy] SendKeys failed: $($_.Exception.Message)" -ForegroundColor DarkYellow
-                      }
-                  }
-
-                  # Method 3: force-kill last resort
-                  if (-not $success) {
-                      try {
-                          Stop-Process -Id $proc.Id -Force -ErrorAction Stop
-                          Write-Host "[Privacy] Force-killed PID $($proc.Id)" -ForegroundColor Magenta
-                          Send-LiveLog "[Privacy] Force-killed dialog process"
-                      } catch {}
-                  }
-
-                  Start-Sleep -Seconds 2
-              }
-
-              if (Test-PrivacyDialogPresent) {
-                  Write-Host "[Privacy] WARNING: dialog still present after $MaxSeconds s" -ForegroundColor Red
-                  Send-LiveLog "[Privacy] WARNING: dialog still visible after timeout"
+                  Write-Host "[Privacy] Mouse-clicked bottom-right (Next zone) of HWND $Hwnd" -ForegroundColor Green
+                  return $true
+              } catch {
+                  Write-Host "[Privacy] Mouse click failed: $($_.Exception.Message)" -ForegroundColor DarkYellow
                   return $false
               }
-              return $true
           }
 
-          $cleared = Dismiss-PrivacyDialog -MaxSeconds 90
+          function Invoke-SendKeysNext {
+              param($ProcessId)
+              try {
+                  $wsh = New-Object -ComObject WScript.Shell
+                  if ($wsh.AppActivate($ProcessId)) {
+                      Start-Sleep -Milliseconds 350
+                      # Focus should be near the bottom; Tab a few times then Enter
+                      1..6 | ForEach-Object { $wsh.SendKeys("{TAB}"); Start-Sleep -Milliseconds 60 }
+                      $wsh.SendKeys("{ENTER}")
+                      Start-Sleep -Milliseconds 500
+                      $wsh.SendKeys("{ENTER}")
+                      Write-Host "[Privacy] SendKeys TAB+ENTER sent to PID $ProcessId" -ForegroundColor Cyan
+                      return $true
+                  }
+              } catch {}
+              return $false
+          }
+
+          function Stop-PrivacyProcesses {
+              $names = @("SystemSettings","UserOOBE","OOBENetworkConnectionFlow","Windows10UpgraderApp")
+              $killed = 0
+              foreach ($n in $names) {
+                  Get-Process -Name $n -ErrorAction SilentlyContinue | ForEach-Object {
+                      try {
+                          Write-Host "[Privacy] Force-stopping $($_.ProcessName) PID $($_.Id)" -ForegroundColor Magenta
+                          Stop-Process -Id $_.Id -Force -ErrorAction Stop
+                          $killed++
+                      } catch {}
+                  }
+              }
+              # Also kill the specific candidate PIDs we found
+              return $killed
+          }
+
+          # ===================== MAIN =====================
+          Write-Host "========== PRIVACY OOBE DISMISSAL (robust) ==========" -ForegroundColor Cyan
+          Send-LiveLog "[Privacy] Robust dismiss started"
+
+          $maxSeconds = 55
+          $deadline   = (Get-Date).AddSeconds($maxSeconds)
+          $attempt    = 0
+          $cleared    = $false
+
+          while ((Get-Date) -lt $deadline) {
+              $attempt++
+              $cands = @(Get-PrivacyCandidates)
+
+              if ($cands.Count -eq 0) {
+                  Write-Host "[Privacy] No privacy dialog / host process found (attempt $attempt) – desktop clear" -ForegroundColor Green
+                  Send-LiveLog "[Privacy] Clear after $attempt attempts"
+                  $cleared = $true
+                  break
+              }
+
+              $c = $cands[0]
+              Write-Host "[Privacy] Attempt $attempt – PID $($c.Id) Name=$($c.Name) Title='$($c.Title)'" -ForegroundColor Yellow
+              Send-LiveLog "[Privacy] Found $($c.Name) PID $($c.Id) Title='$($c.Title)'"
+
+              # 1) UI Automation click
+              $ok = Invoke-UiaClickNext -ProcessId $c.Id
+              Start-Sleep -Seconds 1
+              if ((@(Get-PrivacyCandidates)).Count -eq 0) { $cleared = $true; break }
+
+              # 2) Mouse click on bottom-right (Next button zone)
+              $ok = Invoke-MouseClickNext -Hwnd $c.Handle
+              Start-Sleep -Seconds 1
+              if ((@(Get-PrivacyCandidates)).Count -eq 0) { $cleared = $true; break }
+
+              # 3) SendKeys
+              $ok = Invoke-SendKeysNext -ProcessId $c.Id
+              Start-Sleep -Seconds 1
+              if ((@(Get-PrivacyCandidates)).Count -eq 0) { $cleared = $true; break }
+
+              # 4) After 3 soft attempts, start killing host processes
+              if ($attempt -ge 3) {
+                  Write-Host "[Privacy] Soft methods failed – killing host processes" -ForegroundColor Magenta
+                  Send-LiveLog "[Privacy] Killing host processes"
+                  Stop-PrivacyProcesses | Out-Null
+                  try { Stop-Process -Id $c.Id -Force -ErrorAction SilentlyContinue } catch {}
+                  Start-Sleep -Seconds 2
+                  if ((@(Get-PrivacyCandidates)).Count -eq 0) { $cleared = $true; break }
+              }
+
+              Start-Sleep -Seconds 1
+          }
+
+          # Final hard kill sweep
+          if (-not $cleared) {
+              Write-Host "[Privacy] Timeout / still present – final kill sweep" -ForegroundColor Red
+              Send-LiveLog "[Privacy] Final kill sweep"
+              Stop-PrivacyProcesses | Out-Null
+              Get-PrivacyCandidates | ForEach-Object {
+                  try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch {}
+              }
+              Start-Sleep -Seconds 2
+              $cleared = (@(Get-PrivacyCandidates)).Count -eq 0
+          }
+
           if ($cleared) {
               "PRIVACY_CLEARED=true"  | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-              Write-Host "[Privacy] Desktop is clear – safe to continue" -ForegroundColor Green
+              Write-Host "[Privacy] SUCCESS – desktop is clear" -ForegroundColor Green
+              Send-LiveLog "[Privacy] SUCCESS desktop clear"
           } else {
               "PRIVACY_CLEARED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-              Write-Host "[Privacy] Could not fully clear – later steps may still be blocked" -ForegroundColor Red
+              Write-Host "[Privacy] Could not confirm clear – continuing anyway so workflow is not blocked" -ForegroundColor Yellow
+              Send-LiveLog "[Privacy] Unconfirmed – continuing"
           }
-          Start-Sleep -Seconds 3
+          # Always continue – never hang the job
+          Start-Sleep -Seconds 2
 
       - name: "Gate – confirm privacy dialog is gone"
         if: env.LIVE_SKIP != '1'
         shell: pwsh
+        timeout-minutes: 1
         run: |
-          if ($env:PRIVACY_CLEARED -ne "true") {
-              Write-Host "Privacy not confirmed clear – extra wait + final kill..." -ForegroundColor Yellow
-              Start-Sleep -Seconds 12
-              $titles = @("Choose privacy settings for your device","Privacy settings","Choose privacy settings")
-              Get-Process -ErrorAction SilentlyContinue |
-                  Where-Object {
-                      $_.MainWindowHandle -ne 0 -and
-                      ($titles | ForEach-Object { $_.MainWindowTitle -like "*$_*" })
-                  } |
-                  ForEach-Object {
-                      Write-Host "Final kill of PID $($_.Id)" -ForegroundColor Red
-                      Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-                  }
-              Start-Sleep -Seconds 2
+          $titles = @("privacy settings","choose privacy")
+          $left = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.MainWindowHandle -ne 0 -and
+              ($_.MainWindowTitle) -and
+              ($titles | Where-Object { $_.MainWindowTitle.ToLower().Contains($_) })
+          }
+          # Also kill known hosts one more time
+          foreach ($n in @("SystemSettings","UserOOBE")) {
+              Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+          if ($left) {
+              $left | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+              Start-Sleep -Seconds 1
           }
           Write-Host "Gate passed – proceeding with normal workflow steps" -ForegroundColor Green
 
@@ -8459,18 +8584,21 @@ jobs:
 
 
           # ========== LATE SAFETY NET: kill any privacy dialog that re-appeared ==========
-          $privacyTitles = @(
-              "Choose privacy settings for your device",
-              "Privacy settings",
-              "Choose privacy settings"
-          )
+          foreach ($n in @("SystemSettings","UserOOBE","OOBENetworkConnectionFlow")) {
+              Get-Process -Name $n -ErrorAction SilentlyContinue | ForEach-Object {
+                  Write-Host "[Privacy-Safety] Killing $($_.ProcessName) PID $($_.Id)" -ForegroundColor Magenta
+                  Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+              }
+          }
+          $hint = "privacy settings"
           Get-Process -ErrorAction SilentlyContinue |
               Where-Object {
                   $_.MainWindowHandle -ne 0 -and
-                  ($privacyTitles | ForEach-Object { $_.MainWindowTitle -like "*$_*" })
+                  $_.MainWindowTitle -and
+                  $_.MainWindowTitle.ToLower().Contains($hint)
               } |
               ForEach-Object {
-                  Write-Host "[Privacy-Safety] Killing late privacy dialog PID $($_.Id)" -ForegroundColor Magenta
+                  Write-Host "[Privacy-Safety] Killing titled window PID $($_.Id) '$($_.MainWindowTitle)'" -ForegroundColor Magenta
                   Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
               }
           Start-Sleep -Seconds 1

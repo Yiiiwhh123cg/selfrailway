@@ -1,4 +1,4 @@
-# PHASE 1-5 HARDENING PATCHSET: 2026-12-19
+# PHASE 1-5 HARDENING PATCHSET: 2026-12-19 + Privacy OOBE dismiss (2026-12-20)
 # Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
 name: Parallel mx10.16FA
 
@@ -1972,6 +1972,191 @@ jobs:
       matrix: ${{ fromJson(needs.prepare_matrix.outputs.matrix) }}
 
     steps:
+      # ==================================================================
+      # CRITICAL FIRST STEP – dismiss Windows 11 privacy settings OOBE
+      # so Getscreen / UI automation are never blocked by the dialog.
+      # ==================================================================
+      - name: "Dismiss Privacy Settings OOBE (must run first)"
+        id: dismiss_privacy
+        if: env.LIVE_SKIP != '1'
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          JOB_NUM: ${{ matrix.task_index }}
+        run: |
+          function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
+              $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
+              $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
+              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
+              $headers = @{
+                  'Authorization'   = "Bearer $ghTok"
+                  'X-GitHub-Repo'   = $env:GITHUB_REPOSITORY
+                  'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID
+                  'Content-Type'    = 'application/json'
+                  'User-Agent'      = 'gh-actions-livelog'
+              }
+              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
+              try { Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 6 | Out-Null } catch {}
+          }
+
+          function Test-PrivacyDialogPresent {
+              $titles = @(
+                  "Choose privacy settings for your device",
+                  "Privacy settings",
+                  "Choose privacy settings",
+                  "Paramètres de confidentialité",
+                  "Datenschutzeinstellungen"
+              )
+              Get-Process -ErrorAction SilentlyContinue |
+                  Where-Object {
+                      $_.MainWindowHandle -ne 0 -and
+                      ($titles | ForEach-Object { $_.MainWindowTitle -like "*$_*" })
+                  }
+          }
+
+          function Dismiss-PrivacyDialog {
+              param([int]$MaxSeconds = 90)
+
+              $deadline = (Get-Date).AddSeconds($MaxSeconds)
+              $attempt  = 0
+
+              Write-Host "========== PRIVACY OOBE DISMISSAL ==========" -ForegroundColor Cyan
+              Send-LiveLog "[Privacy] Starting aggressive dismissal of Windows privacy settings dialog"
+
+              $uiaAvailable = $false
+              try {
+                  Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+                  Add-Type -AssemblyName UIAutomationTypes  -ErrorAction Stop
+                  $uiaAvailable = $true
+              } catch {
+                  Write-Host "[Privacy] UIAutomation not available – will use SendKeys / kill" -ForegroundColor Yellow
+              }
+
+              while ((Get-Date) -lt $deadline) {
+                  $attempt++
+                  $dialogs = @(Test-PrivacyDialogPresent)
+
+                  if ($dialogs.Count -eq 0) {
+                      if ($attempt -eq 1) {
+                          Write-Host "[Privacy] No privacy dialog on first check – desktop is clear" -ForegroundColor Green
+                          Send-LiveLog "[Privacy] No dialog present"
+                      } else {
+                          Write-Host "[Privacy] Dialog cleared after $attempt attempts" -ForegroundColor Green
+                          Send-LiveLog "[Privacy] Cleared after $attempt attempts"
+                      }
+                      return $true
+                  }
+
+                  $proc = $dialogs[0]
+                  Write-Host "[Privacy] Attempt $attempt – found '$($proc.MainWindowTitle)' (PID $($proc.Id))" -ForegroundColor Yellow
+                  Send-LiveLog "[Privacy] Found dialog PID $($proc.Id) – dismissing"
+
+                  $success = $false
+
+                  # Method 1: UI Automation – click Next / Accept
+                  if ($uiaAvailable) {
+                      try {
+                          $root = [System.Windows.Automation.AutomationElement]::RootElement
+                          $cond = New-Object System.Windows.Automation.PropertyCondition(
+                                      [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
+                          $win  = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+
+                          if ($win) {
+                              foreach ($btnName in @("Next", "Accept", "Suivant", "Weiter", "Aceptar")) {
+                                  $btnCond = New-Object System.Windows.Automation.AndCondition(
+                                      (New-Object System.Windows.Automation.PropertyCondition(
+                                          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                                          [System.Windows.Automation.ControlType]::Button)),
+                                      (New-Object System.Windows.Automation.PropertyCondition(
+                                          [System.Windows.Automation.AutomationElement]::NameProperty, $btnName))
+                                  )
+                                  $nextBtn = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+                                  if ($nextBtn) {
+                                      $inv = $nextBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                                      $inv.Invoke()
+                                      Write-Host "[Privacy] Clicked '$btnName' via UI Automation" -ForegroundColor Green
+                                      $success = $true
+                                      break
+                                  }
+                              }
+                          }
+                      } catch {
+                          Write-Host "[Privacy] UIA failed: $($_.Exception.Message)" -ForegroundColor DarkYellow
+                      }
+                  }
+
+                  # Method 2: SendKeys (TAB to primary button + ENTER)
+                  if (-not $success) {
+                      try {
+                          $wsh = New-Object -ComObject WScript.Shell
+                          if ($wsh.AppActivate($proc.Id)) {
+                              Start-Sleep -Milliseconds 400
+                              1..10 | ForEach-Object { $wsh.SendKeys("{TAB}"); Start-Sleep -Milliseconds 70 }
+                              $wsh.SendKeys("{ENTER}")
+                              Start-Sleep -Milliseconds 700
+                              # Some builds show a second page
+                              $wsh.SendKeys("{ENTER}")
+                              Write-Host "[Privacy] Sent TAB+ENTER sequence" -ForegroundColor Green
+                              $success = $true
+                          }
+                      } catch {
+                          Write-Host "[Privacy] SendKeys failed: $($_.Exception.Message)" -ForegroundColor DarkYellow
+                      }
+                  }
+
+                  # Method 3: force-kill last resort
+                  if (-not $success) {
+                      try {
+                          Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+                          Write-Host "[Privacy] Force-killed PID $($proc.Id)" -ForegroundColor Magenta
+                          Send-LiveLog "[Privacy] Force-killed dialog process"
+                      } catch {}
+                  }
+
+                  Start-Sleep -Seconds 2
+              }
+
+              if (Test-PrivacyDialogPresent) {
+                  Write-Host "[Privacy] WARNING: dialog still present after $MaxSeconds s" -ForegroundColor Red
+                  Send-LiveLog "[Privacy] WARNING: dialog still visible after timeout"
+                  return $false
+              }
+              return $true
+          }
+
+          $cleared = Dismiss-PrivacyDialog -MaxSeconds 90
+          if ($cleared) {
+              "PRIVACY_CLEARED=true"  | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              Write-Host "[Privacy] Desktop is clear – safe to continue" -ForegroundColor Green
+          } else {
+              "PRIVACY_CLEARED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              Write-Host "[Privacy] Could not fully clear – later steps may still be blocked" -ForegroundColor Red
+          }
+          Start-Sleep -Seconds 3
+
+      - name: "Gate – confirm privacy dialog is gone"
+        if: env.LIVE_SKIP != '1'
+        shell: pwsh
+        run: |
+          if ($env:PRIVACY_CLEARED -ne "true") {
+              Write-Host "Privacy not confirmed clear – extra wait + final kill..." -ForegroundColor Yellow
+              Start-Sleep -Seconds 12
+              $titles = @("Choose privacy settings for your device","Privacy settings","Choose privacy settings")
+              Get-Process -ErrorAction SilentlyContinue |
+                  Where-Object {
+                      $_.MainWindowHandle -ne 0 -and
+                      ($titles | ForEach-Object { $_.MainWindowTitle -like "*$_*" })
+                  } |
+                  ForEach-Object {
+                      Write-Host "Final kill of PID $($_.Id)" -ForegroundColor Red
+                      Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+                  }
+              Start-Sleep -Seconds 2
+          }
+          Write-Host "Gate passed – proceeding with normal workflow steps" -ForegroundColor Green
+
       - name: Apply Live Run Plan
         # SL_LIVE_PLAN (the dashboard shows its Live button when it finds this marker)
         shell: python
@@ -8271,6 +8456,25 @@ jobs:
 
           $handlerPyBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($handlerPy)
           [System.IO.File]::WriteAllBytes("$env:TEMP\auto_handler.py", $handlerPyBytes)
+
+
+          # ========== LATE SAFETY NET: kill any privacy dialog that re-appeared ==========
+          $privacyTitles = @(
+              "Choose privacy settings for your device",
+              "Privacy settings",
+              "Choose privacy settings"
+          )
+          Get-Process -ErrorAction SilentlyContinue |
+              Where-Object {
+                  $_.MainWindowHandle -ne 0 -and
+                  ($privacyTitles | ForEach-Object { $_.MainWindowTitle -like "*$_*" })
+              } |
+              ForEach-Object {
+                  Write-Host "[Privacy-Safety] Killing late privacy dialog PID $($_.Id)" -ForegroundColor Magenta
+                  Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+              }
+          Start-Sleep -Seconds 1
+          # ================================================================================
 
           Write-Host "[UI-Engine] Spinning up background Python process..." -ForegroundColor DarkGray
           Start-Process -FilePath "python" `

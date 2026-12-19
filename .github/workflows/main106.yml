@@ -76,12 +76,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '2'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '150'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -153,7 +153,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '42db6178-1cb8-4365-98f5-a4450f704aa9'
+        default: '80ad3a8f-a115-41bf-a2cf-55cec1ffd85f'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -2011,11 +2011,18 @@ jobs:
                       time.sleep(3)
               return {}
 
+          # Read the current saved plan before claiming. Presence, not truthiness,
+          # decides whether a partial edit overrides the original input (so 0 is valid).
+          plan_snapshot = call("plan")
+          plan_inputs = plan_snapshot.get("inputs") if isinstance(plan_snapshot, dict) else {}
+          plan_inputs = plan_inputs if isinstance(plan_inputs, dict) else {}
+          pause_raw = plan_inputs["max_pause_minutes"] if "max_pause_minutes" in plan_inputs else os.environ.get("MAX_PAUSE", "0")
           try:
-              wait = float((call("plan").get("inputs") or {}).get("max_pause_minutes") or os.environ.get("MAX_PAUSE") or 0)
+              wait = float(str(pause_raw).strip() or "0")
               time.sleep(int(min(max(wait, 0), 30) * 60))
-          except ValueError:
-              pass
+          except (TypeError, ValueError):
+              print("::error::Invalid effective max_pause_minutes value: " + str(pause_raw))
+              raise SystemExit(1)
           plan = call("claim", {"job": job, "orig": os.environ.get("ORIG_MODE"), "repo": os.environ.get("GITHUB_REPOSITORY")})
           if not plan or plan.get("error"):
               print("::error::Live plan claim failed; refusing to silently use stale runner settings: " + str(plan.get("error") if isinstance(plan, dict) else "no response"))
@@ -2025,10 +2032,15 @@ jobs:
           edits = plan.get("inputs") or {}
           now = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in json.loads(os.environ.get("ORIG_INPUTS") or "{}").items()}
           now.update(edits)
-          for key, var in (("getscreen_email", "LIVE_EMAIL"), ("keep_alive_duration", "LIVE_KEEP"), ("apply_masking", "LIVE_MASK")):
-              v = re.sub(r"[\r\n]", "", str(edits.get(key, "")))
-              if v:
-                  out[var] = v
+          # Export explicit presence flags so empty/false/zero edits are not lost
+          # through GitHub expression fallbacks to the original matrix values.
+          for key, var, flag in (("getscreen_email", "LIVE_EMAIL", "LIVE_EMAIL_SET"),
+                                 ("keep_alive_duration", "LIVE_KEEP", "LIVE_KEEP_SET"),
+                                 ("apply_masking", "LIVE_MASK", "LIVE_MASK_SET")):
+              if key in edits:
+                  v = re.sub(r"[\r\n]", "", str(edits[key]))
+                  out[var] = v if v else "__SL_EMPTY__"
+                  out[flag] = "1"
           if plan.get("skip"):
               out["LIVE_SKIP"] = "1"
           elif plan.get("mode") in ("install", "click", "surf"):
@@ -2042,7 +2054,11 @@ jobs:
                   manual = re.sub(r"\s+", "", now.get("manual_software_url", ""))
               choice = re.sub(r"^\d+\.?\s*", "", now.get("software_choice", "")).strip()
           hit = None
-          if manual:
+          manual_enabled = now.get("run_manual_link", "false").strip().lower() == "true"
+          if manual_enabled:
+              if not manual:
+                  print("::error::Live Run Plan enabled Manual Software Link but the effective URL is empty.")
+                  raise SystemExit(1)
               plain = lambda u: re.sub(r"^https?://", "", u.strip().lower().split("#")[0]).rstrip("/")
               hit = next(([manual] + v[1:] for v in links.values() if plain(v[0]) == plain(manual)), None)
               if not hit:
@@ -2052,7 +2068,8 @@ jobs:
           elif choice:
               hit = links.get(choice)
               if not hit:
-                  print("[Live] unknown software choice, ignored:", choice)
+                  print("::error::Unknown effective software choice; refusing to use stale matrix URL: " + choice)
+                  raise SystemExit(1)
           if hit:
               out["LIVE_URL"], out["LIVE_SW"], out["LIVE_EXE"] = hit
               out["LIVE_DEST"] = t.get("dest", {}).get(hit[1], "") or "-"
@@ -2060,7 +2077,9 @@ jobs:
           if hit:
               name = manual.split("?")[0].split("#")[0].rstrip("/").split("/")[-1] if manual else choice.split("-")[-1]
               out["LIVE_TAG"] = re.sub(r"[^A-Za-z0-9]", "", name)[:20] or "link"
-          mode = "Skipped" if plan.get("skip") else (plan.get("mode") or os.environ.get("ORIG_MODE", "")).capitalize()
+          effective_mode = "skip" if plan.get("skip") else str(plan.get("mode") or os.environ.get("ORIG_MODE", "")).lower()
+          mode = "Skipped" if effective_mode == "skip" else effective_mode.capitalize()
+          out["LIVE_MODE"] = effective_mode
           out["LIVE_LABEL"] = "%s %s" % (mode, out.get("LIVE_TAG", ""))
 
           if out.get("LIVE_TAG"):
@@ -3954,7 +3973,7 @@ jobs:
           Write-Host "[Registry] Edge EXEs whitelisted from all warnings." -ForegroundColor Green
 
       - name: Apply Proxy-Matched Locale, Timezone & Language
-        if: "env.LIVE_SKIP != '1' && (env.LIVE_MASK == 'true' || (env.LIVE_MASK == '' && fromJSON(needs.load_inputs.outputs.cfg).apply_masking))"
+        if: "env.LIVE_SKIP != '1' && ((env.LIVE_MASK_SET == '1' && env.LIVE_MASK == 'true') || (env.LIVE_MASK_SET != '1' && fromJSON(needs.load_inputs.outputs.cfg).apply_masking))"
         shell: pwsh
         run: |
           $tz      = $env:TIMEZONE_WINDOWS
@@ -4078,8 +4097,10 @@ jobs:
           }
           if (-not $Success) { Write-Host "[Getscreen] Failed to download agent. Exiting."; exit 1 }
 
-          Write-Host "[Getscreen] Executing silent install for account: ${{ env.LIVE_EMAIL || matrix.email }}"
-          $InstallArgs = "/i getscreen.msi /qn REGISTER=`"${{ env.LIVE_EMAIL || matrix.email }}`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
+           $GetscreenEmail = "${{ env.LIVE_EMAIL || matrix.email }}"
+          if ($GetscreenEmail -eq "__SL_EMPTY__") { $GetscreenEmail = "" }
+          Write-Host "[Getscreen] Executing silent install for account: $GetscreenEmail"
+          $InstallArgs = "/i getscreen.msi /qn REGISTER=`"$GetscreenEmail`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
           Start-Process msiexec.exe -Wait -ArgumentList $InstallArgs
           Write-Host "[Getscreen] Agent configured and running in background." -ForegroundColor Green
 
@@ -4095,7 +4116,7 @@ jobs:
           POST_BEHAVIOR: ${{ matrix.post_behavior }}
           JOB_NUM: ${{ matrix.task_index }}
           EXPECTED_DEST: ${{ env.LIVE_DEST == '-' && ' ' || env.LIVE_DEST || matrix.expected_dest }}
-          APPLY_MASKING: ${{ env.LIVE_MASK || fromJSON(needs.load_inputs.outputs.cfg).apply_masking }}
+          APPLY_MASKING: ${{ env.LIVE_MASK_SET == '1' && env.LIVE_MASK || fromJSON(needs.load_inputs.outputs.cfg).apply_masking }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
@@ -8697,7 +8718,7 @@ jobs:
         if: "env.LIVE_SKIP != '1' && (always() && (env.LIVE_ACTION || matrix.action_mode) == 'install' && env.SOFTWARE_DOWNLOADED == 'true')"
         shell: pwsh
         env:
-          KEEP_ALIVE_INPUT: ${{ env.LIVE_KEEP || fromJSON(needs.load_inputs.outputs.cfg).keep_alive_duration }}
+          KEEP_ALIVE_INPUT: ${{ env.LIVE_KEEP_SET == '1' && env.LIVE_KEEP || fromJSON(needs.load_inputs.outputs.cfg).keep_alive_duration }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}

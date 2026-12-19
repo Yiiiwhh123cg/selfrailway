@@ -283,13 +283,17 @@ jobs:
               try:
                   req = urllib.request.Request(url, headers=headers)
                   with urllib.request.urlopen(req, timeout=20) as r:
-                      base = json.load(r).get("base") or {}
+                      plan = json.load(r)
+                  base = plan.get("base") or {}
+                  if not isinstance(base, dict) or not base:
+                      raise RuntimeError("Full rerun was requested but the Worker returned no saved input snapshot")
                   for k, v in base.items():
                       if k in cfg:
                           cfg[k] = v == "true" if isinstance(cfg[k], bool) else v
-                  print("Re-run using live inputs:", ", ".join(base) or "none saved")
+                  print("Re-run using saved live inputs:", ", ".join(base))
               except Exception as e:
-                  print("Live plan fetch skipped:", e)
+                  print("::error::Could not load saved Full-run inputs; refusing to run with stale inputs: " + str(e))
+                  raise SystemExit(1)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write("cfg=" + json.dumps(cfg) + "\n")
 
@@ -1996,16 +2000,23 @@ jobs:
 
           base = os.environ.get("LL_URL", "").strip()
           token = os.environ.get("LL_TOKEN", "").strip()
-          if not (base and token):
-              raise SystemExit(0)
+          gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+          if not base or not (token or gh_token):
+              print("::error::Live runner controls are unavailable: set LL_TOKEN or provide GITHUB_TOKEN.")
+              raise SystemExit(1)
           root = urljoin(base, "/run/%s/" % os.environ["GITHUB_RUN_ID"])
           job = os.environ.get("TASK_IDX")
+          headers = {"User-Agent": "live-plan", "Content-Type": "application/json",
+                     "X-GitHub-Repo": os.environ.get("GITHUB_REPOSITORY", ""),
+                     "X-GitHub-Run-Id": os.environ.get("GITHUB_RUN_ID", "")}
+          if token: headers["X-LL-Token"] = token
+          if gh_token: headers["Authorization"] = "Bearer " + gh_token
 
           def call(op, body=None):
               for attempt in range(3):
                   try:
                       req = urllib.request.Request(root + op, data=json.dumps(body).encode() if body else None,
-                          headers={"X-LL-Token": token, "User-Agent": "live-plan", "Content-Type": "application/json"})
+                          headers=headers)
                       with urllib.request.urlopen(req, timeout=15) as r:
                           return json.load(r)
                   except Exception as e:
@@ -2019,6 +2030,9 @@ jobs:
           except ValueError:
               pass
           plan = call("claim", {"job": job, "orig": os.environ.get("ORIG_MODE"), "repo": os.environ.get("GITHUB_REPOSITORY")})
+          if not plan or plan.get("error"):
+              print("::error::Live plan claim failed; refusing to silently use stale runner settings: " + str(plan.get("error") if isinstance(plan, dict) else "no response"))
+              raise SystemExit(1)
 
           out = {}
           edits = plan.get("inputs") or {}
@@ -8813,14 +8827,10 @@ jobs:
           $base = if ($env:LL_URL -and $env:LL_URL.Trim()) { $env:LL_URL.Trim() } else { 'https://zero-trust.techxstudioyt.workers.dev/_ll' }
           if ($base -match '/_ll') { $root = $base -replace '/_ll.*$','' } else { $root = $base.TrimEnd('/') }
           $u = "$root/run/$($env:GITHUB_RUN_ID)/done"
-          $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog' }
+          $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog'; 'X-GitHub-Repo' = $env:GITHUB_REPOSITORY; 'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID }
           if ($env:LL_TOKEN) { $headers['X-LL-Token'] = $env:LL_TOKEN.Trim() }
           $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
-          if ($ghTok) {
-              $headers['Authorization'] = "Bearer $ghTok"
-              $headers['X-GitHub-Repo'] = $env:GITHUB_REPOSITORY
-              $headers['X-GitHub-Run-Id'] = $env:GITHUB_RUN_ID
-          }
+          if ($ghTok) { $headers['Authorization'] = "Bearer $ghTok" }
           try {
               Invoke-RestMethod -Method Post -Uri $u -Headers $headers -Body (@{ job = ${{ matrix.absolute_idx }}; rid = $env:GITHUB_RUN_NUMBER; repo = $env:GITHUB_REPOSITORY; limit = "${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}" } | ConvertTo-Json) -TimeoutSec 15
           } catch {

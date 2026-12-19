@@ -76,12 +76,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '2'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '150'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -148,12 +148,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'f3e4b371-ff97-458d-b8ad-ef98cc2293dd'
+        default: '80ad3a8f-a115-41bf-a2cf-55cec1ffd85f'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -260,7 +260,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           import os, json, urllib.request
-          from urllib.parse import urljoin
+          from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
 
           cfg = json.loads(os.environ["INPUTS"])
           if int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")) > 1:
@@ -1985,7 +1985,7 @@ jobs:
           ORIG_MODE: ${{ matrix.action_mode }}
         run: |
           import os, re, json, time, urllib.request
-          from urllib.parse import urljoin
+          from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
 
           worker_root = "https://zero-trust.techxstudioyt.workers.dev"
           gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
@@ -2000,16 +2000,21 @@ jobs:
           headers["Authorization"] = "Bearer " + gh_token
 
           def call(op, body=None):
+              last_error = None
               for attempt in range(3):
                   try:
-                      req = urllib.request.Request(root + op, data=json.dumps(body).encode() if body else None,
+                      req = urllib.request.Request(root + op, data=json.dumps(body).encode() if body is not None else None,
                           headers=headers)
                       with urllib.request.urlopen(req, timeout=15) as r:
-                          return json.load(r)
+                          payload = json.load(r)
+                          if isinstance(payload, dict) and payload.get("error"):
+                              raise RuntimeError(str(payload["error"]))
+                          return payload
                   except Exception as e:
-                      print("[Live] dashboard not reached:", e)
+                      last_error = e
+                      print("[Live] dashboard request failed:", e)
                       time.sleep(3)
-              return {}
+              return {"error": str(last_error or "dashboard request failed")}
 
           # Read the current saved plan before claiming. Presence, not truthiness,
           # decides whether a partial edit overrides the original input (so 0 is valid).
@@ -2090,6 +2095,13 @@ jobs:
           if hit:
               out["LIVE_URL"], out["LIVE_SW"], out["LIVE_EXE"] = hit
               out["LIVE_DEST"] = t.get("dest", {}).get(hit[1], "") or "-"
+              # Every dashboard short-link visit must carry the actual run ticket.
+              parts = urlsplit(out["LIVE_URL"])
+              query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job")]
+              run_no = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+              if run_no:
+                  query.append(("rid", run_no))
+              out["LIVE_URL"] = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
 
           if hit:
               name = manual.split("?")[0].split("#")[0].rstrip("/").split("/")[-1] if manual else choice.split("-")[-1]
@@ -2099,8 +2111,17 @@ jobs:
           out["LIVE_MODE"] = effective_mode
           out["LIVE_LABEL"] = "%s %s" % (mode, out.get("LIVE_TAG", ""))
 
-          if out.get("LIVE_TAG"):
-              call("tag", {"job": job, "tag": out["LIVE_TAG"]})
+          # Save the effective dashboard URL per matrix job. The Worker resolves it to sl_links.
+          if out.get("LIVE_URL") and effective_mode in ("install", "click", "surf"):
+              tag_result = call("tag", {
+                  "job": job,
+                  "tag": out.get("LIVE_TAG", ""),
+                  "url": out["LIVE_URL"],
+                  "mode": effective_mode
+              })
+              if not isinstance(tag_result, dict) or not tag_result.get("ok"):
+                  detail = tag_result.get("error", "Worker did not confirm the per-job dashboard link") if isinstance(tag_result, dict) else "invalid Worker response"
+                  print("::warning::Could not register this job's effective dashboard link: " + str(detail))
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
               for k, v in out.items():

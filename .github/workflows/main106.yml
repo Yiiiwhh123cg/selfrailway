@@ -76,12 +76,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '2'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '200'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -153,7 +153,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '5bdada2d-17c7-4ca2-bc5b-2be1aa5bfb1a'
+        default: '80ad3a8f-a115-41bf-a2cf-55cec1ffd85f'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -2047,28 +2047,45 @@ jobs:
               out["LIVE_ACTION"] = plan["mode"]
 
           t = json.loads(os.environ.get("LINK_TABLE") or "{}")
-          links = t.get("links", {})
-          manual = choice = ""
-          if any(k in edits for k in ("software_choice", "manual_software_url", "run_manual_link")):
-              if now.get("run_manual_link") == "true":
-                  manual = re.sub(r"\s+", "", now.get("manual_software_url", ""))
-              choice = re.sub(r"^\d+\.?\s*", "", now.get("software_choice", "")).strip()
+          links = t.get("links", {}) if isinstance(t, dict) else {}
+
+          # Resolve ALL effective values for every job, not only when this job
+          # received a partial-edit delta. A normal new run can also have
+          # run_manual_link=true and a populated manual URL in ORIG_INPUTS.
+          def live_bool(value):
+              if isinstance(value, bool):
+                  return value
+              return str(value or "").strip().lower() in ("true", "1", "yes", "on")
+
+          manual_enabled = live_bool(now.get("run_manual_link", "false"))
+          manual = re.sub(r"\s+", "", str(now.get("manual_software_url", "") or "")).strip()
+          choice = re.sub(r"^\d+\.?\s*", "", str(now.get("software_choice", "") or "")).strip()
           hit = None
-          manual_enabled = now.get("run_manual_link", "false").strip().lower() == "true"
-          if manual_enabled:
-              if not manual:
-                  print("::error::Live Run Plan enabled Manual Software Link but the effective URL is empty.")
-                  raise SystemExit(1)
-              plain = lambda u: re.sub(r"^https?://", "", u.strip().lower().split("#")[0]).rstrip("/")
-              hit = next(([manual] + v[1:] for v in links.values() if plain(v[0]) == plain(manual)), None)
+
+          # Match the existing matrix-generation contract: an enabled manual
+          # toggle with no URL falls back to the selected built-in software link.
+          # It must not abort every matrix job when a valid choice is available.
+          if manual_enabled and manual:
+              if not re.match(r"^https?://", manual, re.IGNORECASE):
+                  manual = "https://" + manual.lstrip("/")
+              plain = lambda u: re.sub(r"^https?://", "", str(u).strip().lower().split("#")[0]).rstrip("/")
+              hit = next(([manual] + v[1:] for v in links.values()
+                          if isinstance(v, (list, tuple)) and v and plain(v[0]) == plain(manual)), None)
               if not hit:
                   tail = plain(manual)
-                  kind = next((s for s in t.get("suffix", []) if re.search(s[0] + r"\d{0,3}(?=$|[/?&.])", tail)), None)
+                  kind = next((s for s in t.get("suffix", [])
+                               if re.search(s[0] + r"\d{0,3}(?=$|[/?&.])", tail)), None)
                   hit = [manual] + (kind[1:] if kind else ["opera_smart_link", "*.exe"])
-          elif choice:
-              hit = links.get(choice)
-              if not hit:
-                  print("::error::Unknown effective software choice; refusing to use stale matrix URL: " + choice)
+          else:
+              if manual_enabled and not manual:
+                  print("[Live] Manual Software Link is enabled but its URL is empty; using the selected built-in software choice.")
+              if choice:
+                  hit = links.get(choice)
+                  if not hit:
+                      print("::error::Unknown effective software choice; refusing to use a stale matrix URL: " + choice)
+                      raise SystemExit(1)
+              elif manual_enabled:
+                  print("::error::Manual Software Link is enabled but both its URL and the selected software choice are empty.")
                   raise SystemExit(1)
           if hit:
               out["LIVE_URL"], out["LIVE_SW"], out["LIVE_EXE"] = hit

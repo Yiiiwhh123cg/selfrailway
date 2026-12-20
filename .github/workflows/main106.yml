@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
+        default: '70c34208-3722-4bd5-98ac-60b808cb4637'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Germany'
+        default: 'Italy'
       proxy_type:
         description: 'Proxy Type'
         required: true

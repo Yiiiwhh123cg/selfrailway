@@ -149,12 +149,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '21386071-ae7a-4ba4-8985-6ecf69bdaad7'
+        default: '70c34208-3722-4bd5-98ac-60b808cb4637'
       proxy_country:
         description: 'Country Geotargeting'
         required: true

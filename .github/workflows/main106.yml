@@ -1,4 +1,6 @@
 # PHASE 1-5 + Privacy OOBE dismiss + Avast (avstxsmrt) download/Keep/install/open flow + WSL popup guard (2026-12-20)
+# v3.1: the 4 Win11-ARM-only helper steps (Privacy OOBE, Gate, WSL/Terminal block, Pre-Edge close) are gated to matrix.os == 'windows-11-arm'
+#       and are continue-on-error; mouse-automation Python deps now install once for ALL runners in their own step before Setup Auto-Downloader.
 # Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
 name: Parallel mx10.16FA
 on:
@@ -75,12 +77,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '1'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -151,7 +153,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '27f70f1b-9540-48fa-9f31-c12e2003430c'
+        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -195,7 +197,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Germany'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -3685,11 +3687,57 @@ jobs:
          $InstallArgs = "/i getscreen.msi /qn REGISTER=`"$GetscreenEmail`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
          Start-Process msiexec.exe -Wait -ArgumentList $InstallArgs
          Write-Host "[Getscreen] Agent configured and running in background." -ForegroundColor Green
+      - name: "Install Mouse Automation Dependencies (all runners)"
+        id: mouse_deps
+        if: env.LIVE_SKIP != '1'
+        shell: pwsh
+        timeout-minutes: 8
+        continue-on-error: true
+        run: |
+         $ErrorActionPreference = "Continue"
+         Write-Host "========== MOUSE AUTOMATION DEPENDENCIES ($env:RUNNER_OS / $env:RUNNER_ARCH) ==========" -ForegroundColor Cyan
+         $pkgs = @('pyautogui','pywinauto','pygetwindow','pillow','keyboard')
+         $mods = @('pyautogui','pywinauto','pygetwindow','PIL','keyboard')
+         if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+           Write-Host "::warning::[MouseDeps] python not found on PATH - mouse automation will be unavailable"
+           "MOUSE_DEPS_READY=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+           exit 0
+         }
+         python --version
+         function Get-MissingMods {
+           $missing = @()
+           foreach ($m in $mods) {
+             python -c "import $m" 2>$null
+             if ($LASTEXITCODE -ne 0) { $missing += $m }
+           }
+           return ,$missing
+         }
+         $ready = $false
+         for ($attempt = 1; $attempt -le 3 -and -not $ready; $attempt++) {
+           $missing = Get-MissingMods
+           if ($missing.Count -eq 0) { $ready = $true; break }
+           Write-Host "[MouseDeps] Attempt $attempt/3 - missing: $($missing -join ', ')" -ForegroundColor DarkGray
+           python -m pip install --upgrade pip --quiet --disable-pip-version-check 2>$null
+           python -m pip install --quiet --disable-pip-version-check --prefer-binary $pkgs
+           $missing = Get-MissingMods
+           if ($missing.Count -eq 0) { $ready = $true } else {
+             Write-Host "[MouseDeps] Still missing: $($missing -join ', ')" -ForegroundColor Yellow
+             Start-Sleep -Seconds (5 * $attempt)
+           }
+         }
+         if ($ready) {
+           Write-Host "[MouseDeps] pyautogui / pywinauto / pygetwindow / pillow / keyboard ready" -ForegroundColor Green
+         } else {
+           Write-Host "::warning::[MouseDeps] Some modules could not be installed - Setup step will retry once"
+         }
+         "MOUSE_DEPS_READY=$($ready.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+         exit 0
       - name: "Dismiss Privacy Settings OOBE"
         id: dismiss_privacy
         if: ${{ env.LIVE_SKIP != '1' && matrix.os == 'windows-11-arm' }}
         shell: pwsh
         timeout-minutes: 4
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -3712,13 +3760,10 @@ jobs:
          }
          Write-Host "========== PRIVACY OOBE DISMISSAL (windows-11-arm) ==========" -ForegroundColor Cyan
          LL "[Privacy] Primary=Tab+detect+Enter; backup=mouse; tertiary=UIA/kill"
-         Write-Host "[Privacy] Installing pyautogui / pywinauto..." -ForegroundColor DarkGray
-         python -m pip install --upgrade pip --quiet 2>$null
-         python -m pip install pyautogui pywinauto pygetwindow pillow --quiet
-         if ($LASTEXITCODE -ne 0) {
-           Write-Host "[Privacy] pip issues - continuing" -ForegroundColor Yellow
+         if ($env:MOUSE_DEPS_READY -eq 'true') {
+           Write-Host "[Privacy] GUI packages ready (installed by the shared dependency step)" -ForegroundColor Green
          } else {
-           Write-Host "[Privacy] GUI packages ready" -ForegroundColor Green
+           Write-Host "[Privacy] GUI packages not confirmed by the dependency step - continuing (script falls back to keyboard/kill)" -ForegroundColor Yellow
          }
          $b64 = ''
          $b64 += 'aW1wb3J0IG9zLHN5cyx0aW1lLHJlLHN1YnByb2Nlc3MscmFuZG9tLGN0eXBlcwpkZWYgTChtKTogcHJpbnQobSwgZmx1c2g9VHJ1ZSkKdHJ5OgogaW1wb3J0IHB5YXV0b2d1aTsgcHlhdXRvZ3VpLkZBSUxTQUZFPUZhbHNlOyBweWF1dG9ndWkuUEFVU0U9MC4wNQpl'
@@ -3781,6 +3826,7 @@ jobs:
         if: ${{ env.LIVE_SKIP != '1' && matrix.os == 'windows-11-arm' }}
         shell: pwsh
         timeout-minutes: 1
+        continue-on-error: true
         run: |
          Write-Host "[Gate] Final privacy sweep" -ForegroundColor Cyan
          foreach ($n in @('SystemSettings', 'UserOOBE')) {
@@ -3788,9 +3834,10 @@ jobs:
          }
          Write-Host "Gate passed - continuing" -ForegroundColor Green
       - name: "Block WSL / Windows Terminal popups (prevents covering Avast)"
-        if: env.LIVE_SKIP != '1'
+        if: ${{ env.LIVE_SKIP != '1' && matrix.os == 'windows-11-arm' }}
         shell: pwsh
         timeout-minutes: 2
+        continue-on-error: true
         run: |
          Write-Host "[WSL-Block] Neutralising wsl.exe / wslhost.exe so the WSL install prompt can never appear" -ForegroundColor Cyan
          $ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
@@ -3807,9 +3854,10 @@ jobs:
          }
          Write-Host "[WSL-Block] Done" -ForegroundColor Green
       - name: "Close Interfering Windows Before Edge Launch"
-        if: env.LIVE_SKIP != '1'
+        if: ${{ env.LIVE_SKIP != '1' && matrix.os == 'windows-11-arm' }}
         shell: pwsh
         timeout-minutes: 1
+        continue-on-error: true
         run: |
          Write-Host "[PreEdge] Clearing Start Menu/Search/Store before Edge launch" -ForegroundColor Cyan
          try { (New-Object -ComObject Shell.Application).MinimizeAll() } catch {}
@@ -3921,8 +3969,18 @@ jobs:
          $langCode = $localeTag.ToLower()
          $langPrimary = $langCode.Split("-")[0]
          $acceptLang = "$langCode,$langPrimary;q=0.9,en;q=0.8"
-         Write-Host "[Dependencies] Installing python UIA modules (pywinauto, pyautogui, etc)..." -ForegroundColor DarkGray
-         python -m pip install pywinauto pyautogui pygetwindow keyboard --quiet
+         Write-Host "[Dependencies] Verifying python UIA modules (installed by 'Install Mouse Automation Dependencies')..." -ForegroundColor DarkGray
+         $depMissing = @()
+         foreach ($m in @('pyautogui','pywinauto','pygetwindow','PIL','keyboard')) {
+             python -c "import $m" 2>$null
+             if ($LASTEXITCODE -ne 0) { $depMissing += $m }
+         }
+         if ($depMissing.Count -gt 0) {
+             Write-Host "[Dependencies] Missing ($($depMissing -join ', ')) - one-time fallback install" -ForegroundColor Yellow
+             python -m pip install --quiet --disable-pip-version-check --prefer-binary pywinauto pyautogui pygetwindow pillow keyboard
+         } else {
+             Write-Host "[Dependencies] All mouse automation modules present" -ForegroundColor Green
+         }
          $credFile = "$env:TEMP\proxy_creds.json"
          $credObj  = @{
              proxy_user    = $proxyUser

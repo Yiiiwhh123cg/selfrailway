@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '5-10 minutes'
+        default: '4-8 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '103a99ea-e83c-48c6-9bb4-08fd40b5dcd0'
+        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Germany'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -7409,67 +7409,6 @@ jobs:
            h = ctypes.windll.user32.WindowFromPoint(_PT(int(x), int(y)))
            return ctypes.windll.user32.GetAncestor(h, 2) if h else 0
           except Exception: return 0
-         def _bring_avast_front(w):
-          try:
-           hw = w.handle
-           ctypes.windll.user32.ShowWindow(hw, 9)
-           ctypes.windll.user32.SetForegroundWindow(hw)
-           ctypes.windll.user32.BringWindowToTop(hw)
-           ctypes.windll.user32.SetWindowPos(hw, -1, 0, 0, 0, 0, 0x0003)
-           time.sleep(0.2)
-           ctypes.windll.user32.SetWindowPos(hw, -2, 0, 0, 0, 0, 0x0003)
-          except Exception: pass
-         def _win_click_at(x, y, method="pyautogui"):
-          x, y = int(x), int(y)
-          if method == "pyautogui":
-           try:
-            pyautogui.moveTo(x - 3, y - 2, duration=random.uniform(0.15, 0.3)); time.sleep(0.12)
-            pyautogui.moveTo(x, y, duration=random.uniform(0.08, 0.15)); time.sleep(random.uniform(0.2, 0.35))
-            pyautogui.mouseDown(x=x, y=y, button="left"); time.sleep(random.uniform(0.06, 0.13)); pyautogui.mouseUp(x=x, y=y, button="left")
-            return True
-           except Exception: pass
-          try:
-           u32 = ctypes.windll.user32
-           u32.SetCursorPos(x - 2, y - 1); time.sleep(0.1)
-           u32.SetCursorPos(x, y); time.sleep(random.uniform(0.2, 0.35))
-           u32.mouse_event(0x0002, 0, 0, 0, 0); time.sleep(random.uniform(0.06, 0.13))
-           u32.mouse_event(0x0004, 0, 0, 0, 0)
-           return True
-          except Exception: return False
-         AVAST_RESULT_ZONE = [(0.505, 0.944), (0.498, 0.940), (0.512, 0.948), (0.490, 0.944), (0.520, 0.944), (0.505, 0.934), (0.505, 0.954)]
-         def _avast_green_button(w):
-          try:
-           from PIL import ImageGrab
-           r = w.rectangle(); W, H = r.width(), r.height()
-           L, T = int(r.left + 0.28 * W), int(r.top + 0.86 * H)
-           R, B = int(r.left + 0.72 * W), int(r.top + 0.99 * H)
-           img = ImageGrab.grab(bbox=(L, T, R, B), all_screens=True).convert("RGB")
-           px = img.load(); iw, ih = img.size
-           xs, ys, cnt = [], [], 0
-           for yy in range(0, ih, 2):
-            for xx in range(0, iw, 2):
-             rr, gg, bb = px[xx, yy]
-             if rr < 70 and gg >= 70 and (gg - rr) >= 45 and (gg - bb) >= 20:
-              xs.append(xx); ys.append(yy); cnt += 1
-           if cnt < 60: return None
-           bw, bh = max(xs) - min(xs), max(ys) - min(ys)
-           if not (40 <= bw <= 0.30 * W and 16 <= bh <= 0.09 * H): return None
-           return (L + (min(xs) + max(xs)) // 2, T + (min(ys) + max(ys)) // 2)
-          except Exception as e:
-           log_msg("PostInstall-AVAST", f"green-detect error: {e}"); return None
-         def _avast_zone_clicks(w, n=3):
-          try: r = w.rectangle()
-          except Exception: return 0
-          done = 0
-          pts = random.sample(AVAST_RESULT_ZONE, min(n, len(AVAST_RESULT_ZONE)))
-          for fx, fy in pts:
-           x = int(r.left + (fx + random.uniform(-0.005, 0.005)) * r.width())
-           y = int(r.top + (fy + random.uniform(-0.004, 0.004)) * r.height())
-           kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
-           if _win_click_at(x, y, "pyautogui" if random.random() < 0.7 else "win32"):
-            done += 1; log_msg("PostInstall-AVAST", f"Result-zone click at ({x},{y})")
-           time.sleep(random.uniform(0.7, 1.4))
-          return done
          AVAST_SCAN_KW = ["run smart scan", "run a smart scan", "lancer l'analyse intelligente", "smart-scan ausfuhren", "intelligenten scan ausfuhren",
           "ejecutar analisis inteligente", "executar analise inteligente", "esegui smart scan", "slimme scan uitvoeren",
           "uruchom skanowanie inteligentne", "akilli taramayi calistir", "jalankan pindai cerdas", "chay quet thong minh",
@@ -7509,7 +7448,7 @@ jobs:
            fg = u.GetForegroundWindow(); cur = ctypes.windll.kernel32.GetCurrentThreadId()
            t1 = u.GetWindowThreadProcessId(fg, None) if fg else 0
            if t1 and t1 != cur: u.AttachThreadInput(cur, t1, True)
-           u.keybd_event(0x12, 0, 0, 0); u.keybd_event(0x12, 0, 2, 0)
+           if fg != hw: u.keybd_event(0x12, 0, 0, 0); u.keybd_event(0x12, 0, 2, 0)
            u.SetForegroundWindow(hw); u.BringWindowToTop(hw)
            u.SetWindowPos(hw, -1, 0, 0, 0, 0, 0x0003); time.sleep(0.15); u.SetWindowPos(hw, -2, 0, 0, 0, 0, 0x0003)
            if t1 and t1 != cur: u.AttachThreadInput(cur, t1, False)
@@ -7651,6 +7590,7 @@ jobs:
           "green": lambda p: p[0] <= 50 and 80 <= p[1] <= 160 and p[1] - p[2] >= 30,
           "gray": lambda p: 50 <= p[0] <= 100 and 58 <= p[1] <= 110 and 78 <= p[2] <= 130 and 15 <= p[2] - p[0] <= 50,
           "red": lambda p: p[0] >= 170 and p[1] <= 110 and p[2] <= 130 and p[0] - p[1] >= 80,
+          "blue": lambda p: p[0] <= 40 and 80 <= p[1] <= 140 and p[2] >= 215,
           }
          AVAST_STOP_KW = ["stop scan", "stop", "arreter l'analyse", "scan stoppen", "detener analisis", "parar analise", "interrompi scansione",
           "zatrzymaj skanowanie", "taramayi durdur", "остановить сканирование", "停止扫描", "スキャンを停止", "검사 중지", "hentikan pindai"]
@@ -7755,6 +7695,8 @@ jobs:
           except Exception: pass
           try: url0 = (get_current_url(edge_window) or "").strip().lower()
           except Exception: url0 = ""
+          if re.search(r"^https?://([^/]*\.)?avast\.com", url0):
+           log_msg(label, "Already on avast.com - no interstitial to activate"); return True
           snap0 = _av_snap(edge_window)
           log_msg(label, f"Interstitial image page - step 1: xsmrt activation (largest clickable element) url={url0[:80]}")
           try: click_smart_link_interstitial(edge_window)
@@ -7779,6 +7721,118 @@ jobs:
            if ok:
             log_msg(label, "Gate passed: " + why); return True
           log_msg(label, "Gate not confirmed after all steps"); return False
+         AV_WEB_ZONE = (0.03, 0.15, 0.97, 0.97); AV_WEB_SZ = ((0.10, 0.05), (0.30, 0.12))
+         AVAST_COOKIE_OK = ["ok", "accept all", "accept all cookies", "accept cookies", "allow all", "allow all cookies", "i agree", "agree", "accept",
+          "accepter tout", "tout accepter", "j'accepte", "accepter", "aceitar tudo", "aceitar todos", "aceitar", "alle akzeptieren", "akzeptieren", "zustimmen",
+          "aceptar todo", "aceptar todas", "aceptar", "accetta tutto", "accetta tutti", "accetta", "alles accepteren", "accepteren", "akkoord",
+          "zaakceptuj wszystko", "zaakceptuj", "zgadzam sie", "tumunu kabul et", "kabul et", "terima semua", "terima", "setuju", "chap nhan tat ca", "chap nhan",
+          "принять все", "принять", "согласен", "прийняти все", "прийняти", "全部接受", "接受全部", "接受", "同意", "すべて同意", "同意する", "承諾", "모두 수락", "수락", "동의",
+          "قبول الكل", "قبول", "موافق", "सभी स्वीकार करें", "स्वीकार करें", "ยอมรับทั้งหมด", "ยอมรับ", "prijmout vse", "souhlasim", "godkann alla", "godkann",
+          "accepter alle", "godta alle", "godta", "hyvaksy kaikki", "hyvaksy", "elfogadom", "accept toate", "αποδοχη ολων", "αποδοχη", "אישור"]
+         AVAST_COOKIE_NEG = ["reject", "refuse", "decline", "deny", "manage", "settings", "customize", "customise", "preferences", "policy", "necessary only",
+          "rejeter", "refuser", "gerer", "parametres", "ablehnen", "einstellungen", "verwalten", "rechazar", "gestionar", "configurar", "rejeitar", "recusar", "gerenciar",
+          "rifiuta", "gestisci", "afwijzen", "beheren", "odrzuc", "zarzadzaj", "reddet", "yonet", "tolak", "kelola", "tu choi", "quan ly",
+          "отклонить", "управлять", "настройки", "відхилити", "拒绝", "拒絕", "不接受", "管理", "设置", "拒否", "設定", "거부", "관리", "رفض", "إدارة"]
+         AVAST_FREE_DL_KW = ["free download", "download free antivirus", "download avast free antivirus", "download free", "download now", "get avast free antivirus", "get it free", "download",
+          "telechargement gratuit", "telecharger gratuitement", "telecharger", "kostenloser download", "kostenlos herunterladen", "herunterladen",
+          "descarga gratuita", "descargar gratis", "descargar", "download gratis", "download gratuito", "baixar gratis", "baixar", "scarica gratis", "scarica",
+          "gratis downloaden", "downloaden", "pobierz za darmo", "pobierz", "ucretsiz indir", "indir", "unduh gratis", "unduh", "tai xuong mien phi", "tai xuong",
+          "скачать бесплатно", "скачать", "завантажити безкоштовно", "завантажити", "免费下载", "下载", "無料ダウンロード", "ダウンロード", "무료 다운로드", "다운로드",
+          "تنزيل مجاني", "تنزيل", "डाउनलोड", "ดาวน์โหลด", "stahnout zdarma", "stahnout", "ladda ner", "last ned", "hent", "lataa", "letoltes", "descarca", "κατεβαστε", "הורד"]
+         AVAST_DL_NEG = ["buy", "premium", "upgrade", "pricing", "price", "subscribe", "compare", "acheter", "kaufen", "comprar", "comprare", "kopen", "kup", "satin al",
+          "купить", "购买", "購入", "구매", "mac", "android", "ios", "iphone", "ipad", "mobile", "extension", "business", "vpn", "cleanup", "browser"]
+         AVAST_CLICKHERE_KW = ["click here", "cliquez ici", "hier klicken", "klicken sie hier", "haz clic aqui", "haga clic aqui", "clique aqui", "clicca qui", "klik hier",
+          "kliknij tutaj", "buraya tiklayin", "klik di sini", "bam vao day", "нажмите здесь", "натисніть тут", "点击此处", "点此", "ここをクリック", "여기를 클릭", "انقر هنا"]
+         _AVW = {"miss": 0, "dl": 0, "dl_t": 0, "ck": 0}
+         def _web_ctrls(w):
+          out = []
+          for ct in ("Button", "Hyperlink", "Custom"):
+           try: out += list(w.descendants(control_type=ct))
+           except Exception: pass
+          return out
+         def _web_find(w, kws, neg, maxlen=40, pool=None, top=0.12):
+          fk = [_fold(k) for k in kws]; fn = [_fold(k) for k in neg]
+          try: r = w.rectangle(); ytop = r.top + top * r.height()
+          except Exception: return None
+          best, bs = None, 99999
+          for c in (pool if pool is not None else _web_ctrls(w)):
+           try:
+            nm = _fold(c.element_info.name or c.window_text() or "")
+            if not nm or len(nm) > maxlen: continue
+            rc = c.rectangle()
+            if rc.width() <= 0 or rc.height() <= 0 or rc.mid_point().y < ytop: continue
+           except Exception: continue
+           if any(_kw_hit(nm, k) for k in fn): continue
+           for ki, k in enumerate(fk):
+            if nm == k: sc = 0
+            elif _kw_hit(nm, k): sc = 1000
+            else: continue
+            sc += ki
+            if sc < bs: best, bs = c, sc
+          return best
+         def _web_dim(w):
+          try:
+           from PIL import ImageGrab
+           r = w.rectangle(); W, H = r.width(), r.height()
+           im = ImageGrab.grab(bbox=(int(r.left + 0.03 * W), int(r.top + 0.15 * H), int(r.left + 0.97 * W), int(r.top + 0.97 * H)), all_screens=True).convert("L").resize((60, 40))
+           d = list(im.getdata()); return sum(d) / len(d) < 120
+          except Exception: return False
+         def _web_center(c):
+          rc = c.rectangle(); return rc.mid_point().x, rc.mid_point().y
+         def avast_web_step(edge_window, mode):
+          try: edge_window.set_focus()
+          except Exception: pass
+          pool = _web_ctrls(edge_window)
+          c = _web_find(edge_window, AVAST_COOKIE_OK, AVAST_COOKIE_NEG, 30, pool)
+          if c is not None:
+           try:
+            x, y = _web_center(c)
+            log_msg("AvastWeb", f"Cookie banner - accepting via '{(c.element_info.name or '')[:30]}'")
+            if _av_press(edge_window, x, y, "Cookies-OK", ctrl=c, no_stop=False):
+             _AVW["ck"] += 1; time.sleep(1.5); return "cookie"
+           except Exception as e: log_msg("AvastWeb", f"cookie click error: {e}")
+           return None
+          dim = _web_dim(edge_window)
+          if dim:
+           b = _av_green_blob(edge_window, AV_WEB_ZONE, None, AV_WEB_SZ, fill=0.65, mask="blue")
+           if b:
+            log_msg("AvastWeb", f"Dimmed page with a blue pill at ({b[0]},{b[1]}) - treating it as the cookie OK button")
+            if _av_press(edge_window, b[0], b[1], "Cookies-OK(visual)", no_stop=False):
+             _AVW["ck"] += 1; time.sleep(1.5); return "cookie"
+           return None
+          if mode != "install": return None
+          if _AVW["dl"] < 4 and time.time() - _AVW["dl_t"] >= 20:
+           d = _web_find(edge_window, AVAST_FREE_DL_KW, AVAST_DL_NEG, 40, pool)
+           pos = None; how = "uia"
+           if d is not None:
+            try: pos = _web_center(d)
+            except Exception: d = None
+           if pos is None and _AVW["miss"] >= 2:
+            b = _av_green_blob(edge_window, AV_WEB_ZONE, None, AV_WEB_SZ, fill=0.65, mask="blue")
+            if b: pos = (b[0], b[1]); how = "visual"
+           if pos is None:
+            _AVW["miss"] += 1; return None
+           url0 = ""
+           try: url0 = (get_current_url(edge_window) or "").lower()
+           except Exception: pass
+           def gone():
+            if _pick_keep_btn(_dl_button_pool(edge_window)) is not None: return True
+            try: return (get_current_url(edge_window) or "").lower() != url0
+            except Exception: return False
+           _AVW["dl"] += 1; _AVW["dl_t"] = time.time(); _AVW["miss"] = 0
+           log_msg("AvastWeb", f"Free download button ({how}) at {pos} - click {_AVW['dl']}/4")
+           if _av_press(edge_window, pos[0], pos[1], f"FreeDownload({how})", ctrl=d, gone=gone, no_stop=False): return "download"
+          return None
+         def avast_click_here(edge_window):
+          c = _web_find(edge_window, AVAST_CLICKHERE_KW, [], 30)
+          if c is None: return False
+          try:
+           x, y = _web_center(c); log_msg("AvastWeb", "Download did not start - clicking the 'click here' link")
+           return bool(_av_press(edge_window, x, y, "ClickHere", ctrl=c, no_stop=False))
+          except Exception: return False
+         def _on_avast_site(edge_window):
+          try: return re.search(r"^https?://([^/]*\.)?avast\.", (get_current_url(edge_window) or "").lower()) is not None
+          except Exception: return False
          def _av_do_scan(w):
           for ph in range(2):
            if _av_stop_visible(w):
@@ -8121,6 +8175,11 @@ jobs:
           avast_gate_ok = False
           avast_gate_tries = 0
           avast_gate_last = 0
+          avast_dl_expected = False
+          avast_dl_time = 0
+          avast_web_last = 0
+          avast_clickhere_done = False
+          avast_click_cookies_done = False
           flow_type = "opera_smart_link" if (software_type == "avast" and action_mode != "install") else software_type
           last_interference_sweep = 0
           INTERFERENCE_SWEEP_INTERVAL = 2
@@ -8417,6 +8476,26 @@ jobs:
                 avast_gate_ok = bool(avast_interstitial(edge_window))
               except Exception as e:
                log_msg("AvastGate", f"gate error: {e}")
+            if edge_window and software_type == "avast" and page_ready and action_mode == "install" and not avast_keep_done:
+             if not avast_dl_expected and (time.time() - avast_web_last) >= 3:
+              try:
+               if _pick_keep_btn(_dl_button_pool(edge_window)) is not None:
+                avast_dl_expected = True; avast_dl_time = time.time(); log_msg("AvastWeb", "Download popup (Keep) is showing - download in progress")
+              except Exception: pass
+             if (avast_gate_tries >= 1 and not avast_dl_expected and not download_started and not os.path.exists(sentinel_path)
+              and (time.time() - avast_web_last) >= 4 and (time.time() - avast_gate_last) >= 6):
+              avast_web_last = time.time()
+              try:
+               if avast_web_step(edge_window, "install") == "download":
+                avast_dl_expected = True; avast_dl_time = time.time()
+              except Exception as e:
+               log_msg("AvastWeb", f"web step error: {e}")
+             if not avast_dl_expected and avast_gate_tries >= 3 and (time.time() - avast_gate_last) >= 60:
+              avast_dl_expected = True; avast_dl_time = time.time(); log_msg("AvastWeb", "No web CTA found - falling back to the plain Keep flow")
+             if avast_dl_expected and not avast_clickhere_done and avast_dl_time and (time.time() - avast_dl_time) >= 30 and not download_started:
+              avast_clickhere_done = True
+              try: avast_click_here(edge_window)
+              except Exception: pass
             if edge_window and software_type == "avast" and page_ready and action_mode == "install":
              if not avast_keep_done and not download_windows_closed and not os.path.exists(sentinel_path):
               if avast_keep_attempts == 0:
@@ -8432,7 +8511,7 @@ jobs:
                  time.sleep(1.0)
                except Exception:
                 pass
-              if avast_gate_tries >= 1 and (time.time() - avast_last_keep) >= 3:
+              if avast_dl_expected and (time.time() - avast_last_keep) >= 3:
                avast_last_keep = time.time()
                avast_keep_attempts += 1
                if ensure_download_kept(edge_window, "AvastKeep"):
@@ -8491,6 +8570,19 @@ jobs:
                continue
              elif flow_type == "opera_smart_link":
               if not smart_link_interstitial_done:
+               time.sleep(1)
+               continue
+              elif (action_mode == "click" and software_type == "avast" and not avast_click_cookies_done
+               and (time.time() - smart_link_interstitial_time) < 30):
+               if (time.time() - avast_web_last) >= 3:
+                avast_web_last = time.time()
+                try:
+                 if avast_web_step(edge_window, "click") == "cookie":
+                  avast_click_cookies_done = True; log_msg("AvastWeb", "Cookies accepted on the page - continuing the click path")
+                except Exception as e:
+                 log_msg("AvastWeb", f"cookie step error: {e}")
+               if (time.time() - smart_link_interstitial_time) >= 15 and not _on_avast_site(edge_window):
+                avast_click_cookies_done = True
                time.sleep(1)
                continue
               elif action_mode == "click" and time.time() - smart_link_interstitial_time < 15:

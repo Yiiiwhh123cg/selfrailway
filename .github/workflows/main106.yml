@@ -1,8 +1,4 @@
-# PHASE 1-5 + Privacy OOBE dismiss + Avast (avstxsmrt) download/Keep/install/open flow + WSL popup guard (2026-12-20)
-# v3.3: Avast - waits 10-15s then really clicks RUN SMART SCAN (press/release + Win32 + UIA fallbacks, verified), then 4-8 sweeps (5-15s apart) clicking RESOLVE ALL / NEXT by UIA text + green-button pixel detection + bottom-centre jittered zone.
-# v3.1: the 4 Win11-ARM-only helper steps (Privacy OOBE, Gate, WSL/Terminal block, Pre-Edge close) are gated to matrix.os == 'windows-11-arm'
-#       and are continue-on-error; mouse-automation Python deps now install once for ALL runners in their own step before Setup Auto-Downloader.
-# Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
+# mx10.16FA Avast v3.4: multilingual Keep + Opera-style SMART SCAN/RESOLVE/NEXT post-install + WSL guard
 name: Parallel mx10.16FA
 on:
   workflow_dispatch:
@@ -513,7 +509,6 @@ jobs:
           STICKY: 'true'
         run: |
          import os, json, random, re, time, uuid, sys
-         print("========== INITIALIZING MATRIX GENERATION ==========")
          try:
              num_installs = int(os.environ.get("NUM_INSTALLS", "5"))
          except ValueError:
@@ -542,8 +537,7 @@ jobs:
                  f.write("has_tasks=true\n")
          action_list = ["install"] * num_installs + ["click"] * num_clicks + ["surf"] * num_surfs
          random.shuffle(action_list)
-         print(f"[Action Matrix] Total Tasks Queued: {tasks_total} (Installs: {num_installs}, Clicks: {num_clicks}, Surfs: {num_surfs})")
-         print(f"[Action Matrix] Randomized Queue  : {action_list}")
+         print(f"[Matrix] {tasks_total} tasks (I{num_installs}/C{num_clicks}/S{num_surfs})")
          run_manual = os.environ.get("RUN_MANUAL", "false").lower() == "true"
          manual_url_input = os.environ.get("MANUAL_URL", "").strip()
          manual_url = manual_url_input if run_manual else ""
@@ -579,10 +573,6 @@ jobs:
                  task_delays[i] = sample_delay(delay_clicks_choice)
              else:
                  task_delays[i] = 0
-         print("========== CONSECUTIVE-TYPE DELAY PLAN ==========")
-         print(f"[Delay] Clicks/Surfs selector : {delay_clicks_choice!r}")
-         print(f"[Delay] Installs selector     : {delay_installs_choice!r}")
-         print(f"[Delay] Rule: delay only between consecutive same-category tasks (install↔install or click/surf↔click/surf). Mixed pairs get 0.")
          for i, d in enumerate(task_delays):
              if d > 0:
                  print(f"[Delay] Task #{i+1} ({action_list[i]}) waits {d}s after previous ({action_list[i-1]})")
@@ -846,18 +836,9 @@ jobs:
          preassigned_proxies = []
          without_proxy = without_proxy or ((os.environ.get("PROXY_TYPE", "") or "").strip().lower() in ("none", "none / without proxy")) or ("without" in (os.environ.get("PROXY_TYPE", "") or "").strip().lower())
          pool_active = (initial_pct > 0) and not without_proxy
-         print("========== PROXY POOL PLAN ==========")
-         print(f"[Pool] Pool mode active        : {pool_active} (initial_pct={initial_pct}, without_proxy={without_proxy})")
-         print(f"[Pool] Tasks / devices         : {tasks_total} tasks, {num_devices} in parallel")
-         print(f"[Pool] Extra buffer            : {extra_pct}% = +{extra_count} proxies")
-         print(f"[Pool] Total proxies planned   : {pool_total}")
-         print(f"[Pool] Initial pool (chunk 0)  : {initial_target} proxies ({(initial_target / pool_total * 100.0) if pool_total else 0:.1f}% of pool; user selected {initial_pct}%" + (", raised to num_devices" if initial_pct > 0 and initial_target == num_devices else "") + ")")
-         print(f"[Pool] Continuous feed         : {remaining} proxies in {chunk_count} chunk(s) of up to {chunk_size}")
-         for c in chunk_includes:
-             print(f"[Pool]   chunk {c['chunk_idx']:>3}: proxies #{c['start_seq']}-#{c['end_seq']} ({c['size']})")
-         print("[Pool] Device #N always takes pool proxy #N. API-key generation per device is last-resort only.")
-         print("[Matrix] All tasks start with preassigned_proxy=false; devices fetch their proxy from the pool.")
-         beh_raw = (os.environ.get("BEHAVIOUR") or "None").strip()
+         print(f"[Pool] active={pool_active} pct={initial_pct}")
+                           print(f"[Pool] total={pool_total} initial={initial_target}")
+                                             beh_raw = (os.environ.get("BEHAVIOUR") or "None").strip()
          beh_l = beh_raw.lower()
          if "both" in beh_l:
              enable_scroll, enable_surf = True, True
@@ -878,7 +859,6 @@ jobs:
                  return "surf"
              return "none"
          behavior_list = [resolve_behavior(m) for m in action_list]
-         print("========== POST-LOAD BEHAVIOUR ==========")
          print(f"[Behavior] selector={beh_raw!r} -> scroll={enable_scroll} surf={enable_surf}")
          pu_raw = (os.environ.get("PROXY_USE") or "Both Reuse & Unique IPs").strip()
          pu_l = pu_raw.lower()
@@ -899,10 +879,6 @@ jobs:
              print("[ProxyOptions] Once the pool is fully used, devices wrap back around to proxy #1, #2, ... in order.")
          if unique_ip:
              print("[ProxyOptions] Every proxy (pool or API-key) has its exit IP re-checked ON THE DEVICE; an IP already used by another device this run is rejected.")
-         for _m in ("click", "surf"):
-             _b = [b for m, b in zip(action_list, behavior_list) if m == _m]
-             if _b:
-                 print(f"[Behavior] {_m:<5} tasks: {len(_b)} -> scroll={_b.count('scroll')} surf={_b.count('surf')} none={_b.count('none')}")
          surf_total = behavior_list.count("surf")
          _profile_deck = []
          while len(_profile_deck) < surf_total:
@@ -981,7 +957,6 @@ jobs:
              f.write("unique_ip=" + ("true" if unique_ip else "false") + "\n")
              without_proxy = without_proxy or ((os.environ.get("PROXY_TYPE", "") or "").strip().lower() in ("none", "none / without proxy")) or ("without" in (os.environ.get("PROXY_TYPE", "") or "").strip().lower())
              f.write("without_proxy=" + ("true" if without_proxy else "false") + "\n")
-         print("========== MATRIX STRUCTURE COMPLETE ==========")
          print(f"[Matrix] {len(includes)} tasks queued. Initial proxy pool job generates the first {initial_target} proxies ({initial_pct}%); devices start ONLY after that job finishes.")
   initial_proxy_pool:
     name: "Initial Proxy Pool (user % first)"
@@ -1002,10 +977,8 @@ jobs:
           CHUNK_SIZE: ${{ needs.prepare_matrix.outputs.chunk_size }}
           CHUNK_COUNT: ${{ needs.prepare_matrix.outputs.chunk_count }}
         run: |
-         echo "============================================================"
-         echo " PROXY POOL PLAN (single job, one step pair per chunk)"
-         echo "============================================================"
-         echo "Tasks (devices total)      : $TASKS_TOTAL"
+                  echo " PROXY POOL PLAN (single job, one step pair per chunk)"
+                  echo "Tasks (devices total)      : $TASKS_TOTAL"
          echo "Extra buffer               : ${EXTRA_PCT}%"
          echo "Total proxies planned      : $POOL_TOTAL"
          echo "Step group 1 (Chunk 000)   : initial $INITIAL_TARGET proxies (user-selected %) -> devices start ONLY after this job finishes"
@@ -1121,18 +1094,11 @@ jobs:
                  prior_chunks += 1
              except Exception:
                  pass
-         say("=" * 72)
-         say(f" PROXY POOL GENERATION  |  {TAG}")
-         say("=" * 72)
-         say(f"[Pool] Tasks total            : {TASKS_TOTAL}")
-         say(f"[Pool] Pool total (tasks+extra): {POOL_TOTAL}  (extra buffer = {POOL_TOTAL - TASKS_TOTAL})")
-         say(f"[Pool] This chunk range       : #{START_SEQ} -> #{END_SEQ}  ({COUNT} proxies)")
-         say(f"[Pool] Already in pool        : {prior_count} proxies across {prior_chunks} earlier chunk(s)")
-         say(f"[Pool] Pool progress (before) : {bar(prior_count, POOL_TOTAL)}  {prior_count}/{POOL_TOTAL}")
-         say(f"[Pool] Country                : {cc_primary} | Fallback: {cc_fallback or 'none'} | Type: {proxy_type} | Sticky: {sticky}")
-         say(f"[Pool] Naming format          : <number>-<COUNTRY>-<6 random letters>   e.g. {START_SEQ}-{cc_primary}-{rand_letters()}")
-         say("")
-         SCRAPEOPS_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+         say(f"PROXY POOL {TAG}")
+                  say(f"[Pool] total={POOL_TOTAL} tasks={TASKS_TOTAL}")
+         say(f"[Pool] range #{START_SEQ}-#{END_SEQ} ({COUNT})")
+                           say(f"[Pool] cc={cc_primary} fb={cc_fallback} type={proxy_type}")
+                           SCRAPEOPS_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
          REDSCRAPE_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
          GOLOGIN_RE = re.compile(r"^ey[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
          FLOPPY_RE = re.compile(r"^[A-Za-z0-9_]{30,80}$")
@@ -1451,7 +1417,7 @@ jobs:
              providers.append(("scrapeops", make_scrapeops, False))
          if manual_proxies:
              providers.append(("manual", make_manual, True))
-         say(f"[Pool] Providers detected      : " + (", ".join(p[0] for p in providers) if providers else "NONE"))
+         say(f"[Pool] providers={",".join(p[0] for p in providers) or "NONE"}")
          if other_keys:
              say(f"[Pool] NOTE: {other_keys} key(s) of types not supported by the pool (Redscrape/FloppyData) are ignored here; devices handle them on-demand.")
          collected = []
@@ -1525,8 +1491,7 @@ jobs:
                      consec = 0
                      seq_fail = 0
                      total_now = prior_count + len(collected)
-                     say(f"[Pool] OK  #{seq:<4} '{name}' | IP {res['ip']} | {res['cc']} {res['city']} | {int(time.time() - t0)}s")
-                     say(f"[Pool]     chunk {len(collected)}/{COUNT} {bar(len(collected), COUNT, 20)} | POOL {total_now}/{POOL_TOTAL} {bar(total_now, POOL_TOTAL)}")
+                                          say(f"[Pool]     chunk {len(collected)}/{COUNT} {bar(len(collected), COUNT, 20)} | POOL {total_now}/{POOL_TOTAL}")
                  else:
                      consec += 1
                      seq_fail += 1
@@ -1550,17 +1515,11 @@ jobs:
          }
          with open(OUT_FILE, "w", encoding="utf-8") as fh:
              json.dump(payload, fh, indent=2)
-         say("")
-         say("=" * 72)
-         say(f" {TAG} COMPLETE in {elapsed}s")
-         say("=" * 72)
-         say(f"[Pool] Generated this chunk : {len(collected)}/{COUNT}  (failed attempts: {len(failures)})")
-         say(f"[Pool] Pool now holds       : {total_after}/{POOL_TOTAL}  {bar(total_after, POOL_TOTAL)}")
-         say(f"[Pool] Covers tasks         : {min(total_after, TASKS_TOTAL)}/{TASKS_TOTAL} (+{max(0, total_after - TASKS_TOTAL)} spare)")
-         say(f"[Pool] Artifact             : {OUT_FILE}")
-         if collected:
-             say("[Pool] Names created in GoLogin dashboard (app.gologin.com/proxy):" if gologin_keys else "[Pool] Proxy names:")
-             say("       " + ", ".join(p["name"] for p in collected))
+         say(f"{TAG} done in {elapsed}s")
+         say(f"[Pool] gen {len(collected)}/{COUNT} fails={len(failures)}")
+         say(f"[Pool] now {total_after}/{POOL_TOTAL}")
+                           if collected:
+                          say("names: " + ", ".join(p["name"] for p in collected[:12]))
          if len(collected) < COUNT:
              say(f"::warning title=Proxy Pool {TAG}::Only {len(collected)}/{COUNT} proxies generated. Devices needing the missing numbers fall back to API-key generation.")
          summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -1588,83 +1547,38 @@ jobs:
              sys.exit(1)
          GEN_PY_EOF
          cat > report_pool.py <<'REPORT_PY_EOF'
-         import os, json, glob
-         from collections import Counter
-         def geti(k, d=0):
-             try:
-                 return int(os.environ.get(k, str(d)))
-             except Exception:
-                 return d
-         POOL_TOTAL = geti("POOL_TOTAL")
-         TASKS_TOTAL = geti("TASKS_TOTAL")
-         INITIAL = geti("INITIAL_TARGET")
-         EXTRA_PCT = geti("EXTRA_PCT")
-         CHUNKS = geti("CHUNK_COUNT") + 1
-         chunks, proxies = [], []
-         for fp in sorted(glob.glob("**/proxy_chunk_*.json", recursive=True)):
-             try:
-                 with open(fp, "r", encoding="utf-8") as fh:
-                     d = json.load(fh)
-                 chunks.append(d)
-                 proxies.extend(d.get("proxies", []))
-             except Exception as e:
-                 print(f"[Report] could not read {fp}: {e}")
-         seqs = {p["seq"] for p in proxies}
-         missing = [s for s in range(1, POOL_TOTAL + 1) if s not in seqs]
-         def ranges(nums):
-             out, start, prev = [], None, None
-             for n in nums:
-                 if start is None:
-                     start = prev = n
-                 elif n == prev + 1:
-                     prev = n
-                 else:
-                     out.append((start, prev))
-                     start = prev = n
-             if start is not None:
-                 out.append((start, prev))
-             return ", ".join(f"#{a}" if a == b else f"#{a}-#{b}" for a, b in out)
-         total = len(proxies)
-         pct = (total / POOL_TOTAL * 100.0) if POOL_TOTAL else 0.0
-         countries = Counter(p.get("country_code", "?") for p in proxies)
-         sources = Counter(p.get("source", "?") for p in proxies)
-         lines = []
-         lines.append("# Proxy Pool - Final Report\n")
-         lines.append(f"| Metric | Value |\n|---|---|")
-         lines.append(f"| Tasks (devices) | {TASKS_TOTAL} |")
-         lines.append(f"| Extra buffer | {EXTRA_PCT}% |")
-         lines.append(f"| Planned pool size | {POOL_TOTAL} |")
-         lines.append(f"| Initial chunk (5% target) | {INITIAL} |")
-         lines.append(f"| Chunks planned / completed | {CHUNKS} / {len(chunks)} |")
-         lines.append(f"| **Proxies generated** | **{total}/{POOL_TOTAL} ({pct:.1f}%)** |")
-         lines.append(f"| Tasks covered | {min(total, TASKS_TOTAL)}/{TASKS_TOTAL} |")
-         lines.append(f"| Spare proxies | {max(0, total - TASKS_TOTAL)} |")
-         lines.append(f"| Countries | {dict(countries)} |")
-         lines.append(f"| Providers | {dict(sources)} |")
-         lines.append(f"| Missing numbers | {ranges(missing) if missing else 'none'} |")
-         lines.append("")
-         lines.append("## Per-chunk results\n")
-         lines.append("| Chunk | Range | Generated | Failed attempts |\n|---|---|---|---|")
-         for d in sorted(chunks, key=lambda x: x.get("chunk_idx", 0)):
-             lines.append(f"| {d.get('chunk_idx')} | #{d.get('start_seq')}-#{d.get('end_seq')} | {d.get('generated')}/{d.get('requested')} | {d.get('failed_attempts')} |")
-         lines.append("")
-         lines.append("## Names in the GoLogin dashboard (app.gologin.com/proxy)\n")
-         lines.append("These proxies are never deleted by this workflow.\n")
-         names = [p["name"] for p in sorted(proxies, key=lambda x: x["seq"])]
-         lines.append("```\n" + "\n".join(names) + "\n```" if names else "_none_")
-         report = "\n".join(lines)
-         print(report)
-         summary = os.environ.get("GITHUB_STEP_SUMMARY")
-         if summary:
-             with open(summary, "a", encoding="utf-8") as fh:
-                 fh.write(report + "\n")
-         if missing:
-             print(f"::warning title=Proxy Pool::{len(missing)} proxy number(s) missing: {ranges(missing)}")
-         print(f"::notice title=Proxy Pool::{total}/{POOL_TOTAL} generated ({pct:.1f}%)")
-         REPORT_PY_EOF
+import os, json, glob
+from collections import Counter
+def geti(k, d=0):
+    try: return int(os.environ.get(k, str(d)))
+    except: return d
+POOL_TOTAL=geti("POOL_TOTAL"); TASKS_TOTAL=geti("TASKS_TOTAL"); INITIAL=geti("INITIAL_TARGET"); EXTRA_PCT=geti("EXTRA_PCT"); CHUNKS=geti("CHUNK_COUNT")+1
+chunks,proxies=[],[]
+for fp in sorted(glob.glob("**/proxy_chunk_*.json", recursive=True)):
+    try:
+        with open(fp,"r",encoding="utf-8") as fh: d=json.load(fh)
+        chunks.append(d); proxies.extend(d.get("proxies",[]))
+    except Exception as e: print(f"[Report] {fp}: {e}")
+seqs={p["seq"] for p in proxies}
+missing=[s for s in range(1,POOL_TOTAL+1) if s not in seqs]
+total=len(proxies); pct=(total/POOL_TOTAL*100.0) if POOL_TOTAL else 0.0
+countries=Counter(p.get("country_code","?") for p in proxies)
+sources=Counter(p.get("source","?") for p in proxies)
+lines=[f"# Proxy Pool Final\n","| Metric | Value |\n|---|---|",
+f"| Tasks | {TASKS_TOTAL} |",f"| Extra | {EXTRA_PCT}% |",f"| Planned | {POOL_TOTAL} |",
+f"| Initial | {INITIAL} |",f"| Chunks | {CHUNKS}/{len(chunks)} |",
+f"| **Generated** | **{total}/{POOL_TOTAL} ({pct:.1f}%)** |",
+f"| Covered | {min(total,TASKS_TOTAL)}/{TASKS_TOTAL} |",f"| Countries | {dict(countries)} |",
+f"| Providers | {dict(sources)} |",f"| Missing | {missing[:20] if missing else 'none'} |",""]
+print("\n".join(lines))
+summary=os.environ.get("GITHUB_STEP_SUMMARY")
+if summary:
+    with open(summary,"a",encoding="utf-8") as fh: fh.write("\n".join(lines)+"\n")
+if missing: print(f"::warning title=Proxy Pool::{len(missing)} missing")
+print(f"::notice title=Proxy Pool::{total}/{POOL_TOTAL} ({pct:.1f}%)")
+REPORT_PY_EOF
          python3 -m py_compile gen_chunk.py report_pool.py
-         echo "Generator scripts installed and compiled OK."
-      - name: "Upload pool generator scripts (for reuse by Proxy Feed)"
+               - name: "Upload pool generator scripts (for reuse by Proxy Feed)"
         uses: actions/upload-artifact@v4
         with:
           name: pool-scripts
@@ -1802,8 +1716,7 @@ jobs:
       matrix: ${{ fromJson(needs.prepare_matrix.outputs.matrix) }}
     steps:
       - name: Apply Live Run Plan
-        # SL_LIVE_PLAN (the dashboard shows its Live button when it finds this marker)
-        shell: python
+                shell: python
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -1932,11 +1845,10 @@ jobs:
          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
              for k, v in out.items():
                  fh.write("%s=%s\n" % (k, v))
-         print("[Live] overridden:", ", ".join(out) or "none")
+         print("[Live]", ",".join(out) or "none")
       - name: "Live: ${{ env.LIVE_LABEL }}"
         shell: pwsh
-        run: Write-Host "This job runs as $env:LIVE_LABEL"
-      - name: Device Spawn Delay (Batch Intermission)
+        run:       - name: Device Spawn Delay (Batch Intermission)
         if: env.LIVE_SKIP != '1'
         shell: python
         env:
@@ -2047,8 +1959,7 @@ jobs:
              set_env("POOL_PROXY_SOURCE", "pool")
              set_env("POOL_PROXY_NAME", chosen.get("name", ""))
              set_env("POOL_PROXY_IP", chosen.get("ip", ""))
-             say("")
-             say(f"[Pool] RESULT: device #{TASK} uses POOL proxy #{chosen.get('seq')} ({origin})")
+                          say(f"[Pool] device #{TASK} -> #{chosen.get('seq')} ({origin})")
              say(f"[Pool]   name     : {chosen.get('name')}")
              say(f"[Pool]   exit IP  : {chosen.get('ip')} | {chosen.get('country_code', '')} {chosen.get('city', '')}")
              say(f"[Pool]   claim    : {chosen.get('ip_claim')}")
@@ -2057,17 +1968,11 @@ jobs:
              sys.exit(0)
          def finish_none(reason):
              say(f"[Pool] RESULT: no pool proxy for device #{TASK} ({reason})")
-             say("[Pool] -> Pool mode is ON: API-key generation on the device is DISABLED.")
-             say("::error title=No pool proxy::Device could not obtain a proxy from the pool. "
-                 "API keys are only used by the Initial Proxy Pool / Proxy Feed jobs, not by device runners.")
+                          say("::error::No pool proxy for device")
              set_env("POOL_PROXY_SOURCE", "none")
              sys.exit(1)
-         say("=" * 72)
-         say(f" DEVICE #{TASK}: ACQUIRE PROXY FROM POOL")
-         say("=" * 72)
-         say(f"[Pool] Needs proxy number      : #{TASK}  (pool = tasks {TASKS_TOTAL} + spares {max(0, POOL_TOTAL - TASKS_TOTAL)} = {POOL_TOTAL})")
-         say(f"[Pool] Initial target          : {INITIAL} | chunk_size={CHUNK_SIZE} | reuse={REUSE} | unique_ip={UNIQUE}")
-         if not POOL_ENABLED:
+                  say(f"Device #{TASK} acquire pool proxy")
+                                    if not POOL_ENABLED:
              say("[Pool] Pool is disabled. Device may use on-demand API generation later.")
              set_env("POOL_PROXY_SOURCE", "none")
              sys.exit(0)
@@ -2400,8 +2305,7 @@ jobs:
          _tried_seqs = set()
          while time.time() < deadline:
              attempt += 1
-             say("")
-             say(f"[Pool] --- acquisition attempt {attempt} ({int(deadline - time.time())}s left) ---")
+                          say(f"[Pool] --- acquisition attempt {attempt} ({int(deadline - time.time())}s left) ---")
              pool_map = load_all_local()
              say(f"[Pool] Local map size: {len(pool_map)} proxies")
              need_seq = TASK if TASK <= POOL_TOTAL else None
@@ -4194,7 +4098,7 @@ jobs:
          KEEP_KW = [
              "keep", "keep anyway", "conserver", "manter", "behalten", "conservar",
              "mantieni", "behouden", "zachowaj", "giu", "simpan", "sakla",
-             "sailyta", "zadrzet", "megtartas", "retain"
+             "sailyta", "zadrzet", "megtartas", "retain", "garder", "mantener"
          ]
          DOWNLOAD_BUTTON_KEYWORDS = [
              "download", "download now", "download free", "download opera", "download avg",
@@ -7297,16 +7201,43 @@ jobs:
                              avg_window = force_maximize_and_focus_target(desktop, avg_window, "avg", label=f"cycle-wait-{tab_count}-{s}")
                          time.sleep(1)
              log_msg("PostInstall-AVG", "=== AVG Post-Install Sequence Completed ===")
-         AVAST_BTN_KW = ["install", "continue", "next", "get started", "skip", "no thanks", "not now", "maybe later", "done", "finish", "got it"]
+         AVAST_SCAN_KW = [
+             "run smart scan", "smart scan", "run scan", "start scan", "scan now",
+             "lancer l'analyse intelligente", "analyser", "lancer l'analyse",
+             "ejecutar analisis inteligente", "analisis inteligente", "analizar",
+             "executar analise inteligente", "analise inteligente", "analisar",
+             "intelligenten scan ausfuhren", "scan starten", "jetzt scannen",
+             "esegui scansione intelligente", "scansione intelligente", "scansiona",
+             "intelligente scan uitvoeren", "uruchom inteligentne skanowanie", "skanuj",
+         ]
+         AVAST_RESULT_KW = [
+             "resolve all", "next", "continue", "done", "finish", "got it", "view results", "close",
+             "tout resoudre", "suivant", "continuer", "terminer", "compris",
+             "resolver todo", "siguiente", "continuar", "listo", "entendido",
+             "resolver tudo", "proximo", "continuar", "concluir", "entendi",
+             "alles beheben", "weiter", "fertig", "verstanden",
+             "risolvi tutto", "avanti", "continua", "fatto",
+             "alles oplossen", "volgende", "klaar", "rozwiaz wszystko", "dalej", "gotowe",
+         ]
+         AVAST_BTN_KW = [
+             "install", "continue", "next", "get started", "skip", "no thanks", "not now", "maybe later",
+             "done", "finish", "got it", "accept", "agree", "ok",
+             "installer", "continuer", "suivant", "commencer", "passer", "non merci", "pas maintenant",
+             "instalar", "continuar", "siguiente", "comenzar", "omitir", "ahora no",
+             "instalar", "continuar", "proximo", "comecar", "pular", "agora nao",
+             "installieren", "weiter", "uberspringen", "nicht jetzt",
+             "installa", "continua", "avanti", "salta", "non ora",
+             "installeren", "volgende", "overslaan", "niet nu", "zainstaluj", "dalej", "pomin",
+         ]
          def _avast_launch():
              import glob
-             for pf in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+             for pf in (os.environ.get("ProgramFiles", r"C:\\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\\Program Files (x86)")):
                  p = os.path.join(pf, "Avast Software", "Avast", "AvastUI.exe")
                  if os.path.exists(p):
                      try:
                          subprocess.Popen([p]); log_msg("PostInstall-AVAST", "Launched " + p); return True
                      except Exception: pass
-             for d in (os.path.join(os.environ.get("USERPROFILE", ""), "Desktop"), r"C:\Users\Public\Desktop"):
+             for d in (os.path.join(os.environ.get("USERPROFILE", ""), "Desktop"), r"C:\\Users\\Public\\Desktop"):
                  for lnk in glob.glob(os.path.join(d, "Avast*.lnk")):
                      try:
                          os.startfile(lnk); log_msg("PostInstall-AVAST", "Launched shortcut " + lnk); return True
@@ -7319,8 +7250,8 @@ jobs:
                      if "avast" in t and "edge" not in t: return w
              except Exception: pass
              return None
-         WSL_PROCS = ("wsl.exe", "wslhost.exe", "wslg.exe", "wslrelay.exe", "bash.exe", "ubuntu.exe", "WindowsTerminal.exe", "wt.exe", "OpenConsole.exe")
-         WSL_TITLE_RE = re.compile(r"wsl\.exe|windows subsystem for linux|wslinstall|system32\\wsl|ubuntu|windows terminal", re.I)
+         WSL_PROCS = ("wsl.exe", "wslhost.exe", "wslg.exe", "bash.exe", "ubuntu.exe", "WindowsTerminal.exe", "wt.exe")
+         WSL_TITLE_RE = re.compile(r"wsl\\.exe|windows subsystem for linux|wslinstall|system32\\\\wsl|ubuntu|windows terminal", re.I)
          def kill_wsl_popups(label="WSL-Guard", quiet=True):
              killed = False
              for n in WSL_PROCS:
@@ -7348,12 +7279,6 @@ jobs:
                  try: kill_wsl_popups("WSL-Watchdog")
                  except Exception: pass
                  time.sleep(1.0)
-         def _hwnd_root_at(x, y):
-             try:
-                 class _PT(ctypes.Structure): _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-                 h = ctypes.windll.user32.WindowFromPoint(_PT(int(x), int(y)))
-                 return ctypes.windll.user32.GetAncestor(h, 2) if h else 0
-             except Exception: return 0
          def _bring_avast_front(w):
              try:
                  hw = w.handle
@@ -7361,211 +7286,128 @@ jobs:
                  ctypes.windll.user32.SetForegroundWindow(hw)
                  ctypes.windll.user32.BringWindowToTop(hw)
                  ctypes.windll.user32.SetWindowPos(hw, -1, 0, 0, 0, 0, 0x0003)
-                 time.sleep(0.2)
+                 time.sleep(0.15)
                  ctypes.windll.user32.SetWindowPos(hw, -2, 0, 0, 0, 0, 0x0003)
              except Exception: pass
          def _win_click_at(x, y, method="pyautogui"):
-             # Hard click. A hover-only result happens when no real press/release reaches the web-view, so we
-             # (a) nudge the cursor inside the target first (fires WM_MOUSEMOVE / hover state),
-             # (b) hold the button down 60-130ms, (c) offer a raw Win32 mouse_event path as alternative.
              x, y = int(x), int(y)
              if method == "pyautogui":
                  try:
-                     pyautogui.moveTo(x - 3, y - 2, duration=random.uniform(0.15, 0.3)); time.sleep(0.12)
-                     pyautogui.moveTo(x, y, duration=random.uniform(0.08, 0.15)); time.sleep(random.uniform(0.2, 0.35))
-                     pyautogui.mouseDown(x=x, y=y, button="left"); time.sleep(random.uniform(0.06, 0.13)); pyautogui.mouseUp(x=x, y=y, button="left")
+                     pyautogui.moveTo(x - 3, y - 2, duration=random.uniform(0.12, 0.25)); time.sleep(0.1)
+                     pyautogui.moveTo(x, y, duration=random.uniform(0.06, 0.12)); time.sleep(random.uniform(0.15, 0.28))
+                     pyautogui.mouseDown(x=x, y=y, button="left"); time.sleep(random.uniform(0.06, 0.12)); pyautogui.mouseUp(x=x, y=y, button="left")
                      return True
                  except Exception: pass
              try:
                  u32 = ctypes.windll.user32
-                 u32.SetCursorPos(x - 2, y - 1); time.sleep(0.1)
-                 u32.SetCursorPos(x, y); time.sleep(random.uniform(0.2, 0.35))
-                 u32.mouse_event(0x0002, 0, 0, 0, 0); time.sleep(random.uniform(0.06, 0.13))
+                 u32.SetCursorPos(x - 2, y - 1); time.sleep(0.08)
+                 u32.SetCursorPos(x, y); time.sleep(random.uniform(0.15, 0.28))
+                 u32.mouse_event(0x0002, 0, 0, 0, 0); time.sleep(random.uniform(0.06, 0.12))
                  u32.mouse_event(0x0004, 0, 0, 0, 0)
                  return True
              except Exception: return False
-         def _mouse_click_scan_safely(w, x, y, tries=3):
-             # Clears popups + focuses Avast, then ALWAYS clicks (several slightly different points, alternating
-             # pyautogui / Win32 paths) until the RUN SMART SCAN control is gone or the tries are used.
-             for i in range(tries):
-                 kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
-                 jx, jy = x + random.randint(-8, 8), y + random.randint(-5, 5)
-                 owner = _hwnd_root_at(jx, jy)
-                 if owner not in (w.handle, 0):
-                     log_msg("PostInstall-AVAST", f"Point ({jx},{jy}) owned by hwnd={owner} (not Avast) - clicking anyway after re-focus")
-                     _bring_avast_front(w); time.sleep(0.3)
-                 meth = "pyautogui" if i % 2 == 0 else "win32"
-                 if _win_click_at(jx, jy, meth):
-                     log_msg("PostInstall-AVAST", f"Scan click {i+1}/{tries} ({meth}) at ({jx},{jy})")
-                 time.sleep(random.uniform(2.5, 4.0))
-                 if not _avast_scan_button_visible(w) and _avast_scanning_or_results(w):
-                     log_msg("PostInstall-AVAST", "Scan button gone after click - scan started"); return True
-             return True
-         def _avast_ctrls(w):
-             ctrls = []
-             for ct in ("Button", "Text", "Hyperlink", "Custom"):
-                 try: ctrls += list(w.descendants(control_type=ct))
-                 except Exception: pass
-             return ctrls
-         def _avast_scan_button_visible(w):
-             try: return _pick_dl_button(_avast_ctrls(w), ["run smart scan"]) is not None
-             except Exception: return False
-         def _avast_scanning_or_results(w):
-             # True when Avast shows scan progress / result texts (so the Smart Scan button really was pressed).
-             try:
-                 for c in _avast_ctrls(w):
-                     n = _ctl_name(c)
-                     if n and len(n) < 60 and any(k in n for k in ("scanning", "issues found", "all clear", "looking good", "operating system", "viruses")):
-                         return True
-             except Exception: pass
-             return False
-         # RESOLVE ALL / NEXT live at the bottom-centre of the Avast window (x~0.50, y~0.94 of window).
-         # Measured from the screenshots: RESOLVE ALL spans x 0.45-0.55, NEXT spans x 0.47-0.53, both y 0.92-0.96.
-         # "Skip for now" sits bottom-RIGHT (x~0.92) - never clicked: offsets stay within +-3.5% of centre.
-         # Bare "resolve"/"apply"/"ok" are NOT keywords: they matched label texts such as "All resolved".
-         AVAST_RESULT_KW = ["resolve all", "next", "continue", "done", "finish", "got it", "view results", "close"]
-         AVAST_RESULT_ZONE = [(0.500, 0.940), (0.495, 0.930), (0.505, 0.950), (0.488, 0.940), (0.512, 0.940), (0.500, 0.955), (0.500, 0.926), (0.480, 0.945), (0.520, 0.935)]
-         def _avast_green_button(w):
-             # Pixel detection of the dark-green RESOLVE ALL / NEXT button in the bottom-centre of the window
-             # (no OCR needed). Returns (x, y) of its centre or None. GET PREMIUM (top) is outside the region.
-             try:
-                 from PIL import ImageGrab
-                 r = w.rectangle(); W, H = r.width(), r.height()
-                 L, T = int(r.left + 0.28 * W), int(r.top + 0.86 * H)
-                 R, B = int(r.left + 0.72 * W), int(r.top + 0.99 * H)
-                 img = ImageGrab.grab(bbox=(L, T, R, B), all_screens=True).convert("RGB")
-                 px = img.load(); iw, ih = img.size
-                 xs, ys, cnt = [], [], 0
-                 for yy in range(0, ih, 2):
-                     for xx in range(0, iw, 2):
-                         rr, gg, bb = px[xx, yy]
-                         if rr < 70 and gg >= 70 and (gg - rr) >= 45 and (gg - bb) >= 20:
-                             xs.append(xx); ys.append(yy); cnt += 1
-                 if cnt < 60: return None
-                 bw, bh = max(xs) - min(xs), max(ys) - min(ys)
-                 if not (40 <= bw <= 0.30 * W and 16 <= bh <= 0.09 * H): return None
-                 return (L + (min(xs) + max(xs)) // 2, T + (min(ys) + max(ys)) // 2)
-             except Exception as e:
-                 log_msg("PostInstall-AVAST", f"green-detect error: {e}"); return None
-         def _avast_zone_clicks(w, n=3):
+         AVAST_RESULT_ZONE = [(0.500, 0.940), (0.495, 0.930), (0.505, 0.950), (0.488, 0.940), (0.512, 0.940)]
+         def _avast_zone_clicks(w, n=2):
              try: r = w.rectangle()
              except Exception: return 0
              done = 0
              pts = random.sample(AVAST_RESULT_ZONE, min(n, len(AVAST_RESULT_ZONE)))
              for fx, fy in pts:
-                 x = int(r.left + (fx + random.uniform(-0.005, 0.005)) * r.width())
-                 y = int(r.top + (fy + random.uniform(-0.004, 0.004)) * r.height())
+                 x = int(r.left + (fx + random.uniform(-0.004, 0.004)) * r.width())
+                 y = int(r.top + (fy + random.uniform(-0.003, 0.003)) * r.height())
                  kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
                  if _win_click_at(x, y, "pyautogui" if random.random() < 0.7 else "win32"):
-                     done += 1; log_msg("PostInstall-AVAST", f"Result-zone click at ({x},{y})")
-                 time.sleep(random.uniform(0.7, 1.4))
+                     done += 1; log_msg("PostInstall-AVAST", f"Zone click ({x},{y})")
+                 time.sleep(random.uniform(0.6, 1.2))
              return done
          def avast_result_sweep(rounds=None):
-             rounds = rounds or random.randint(4, 8)
-             log_msg("PostInstall-AVAST", f"=== Result sweep: {rounds} rounds (RESOLVE ALL / NEXT), 5-15s apart ===")
-             rd = 0; cap = rounds + 2
+             rounds = rounds or random.randint(4, 7)
+             log_msg("PostInstall-AVAST", f"Result sweep {rounds} rounds")
+             desktop = Desktop(backend="uia")
+             rd = 0
              while rd < rounds:
                  rd += 1
-                 gap = random.uniform(5, 15)
-                 log_msg("PostInstall-AVAST", f"Sweep {rd}/{rounds}: waiting {gap:.1f}s for the next Avast screen")
+                 gap = random.uniform(5, 12)
+                 log_msg("PostInstall-AVAST", f"Sweep {rd}/{rounds}")
                  t_end = time.time() + gap
                  while time.time() < t_end:
-                     kill_wsl_popups("WSL-Guard"); time.sleep(1.0)
+                     kill_wsl_popups("WSL-Guard"); time.sleep(0.9)
                  try:
                      w = _avast_window()
                      if w is None:
-                         log_msg("PostInstall-AVAST", "Avast window not found - trying to relaunch"); _avast_launch(); continue
+                         _avast_launch(); continue
                      _bring_avast_front(w)
                      try: w.set_focus()
                      except Exception: pass
-                     real_hit = False
-                     hit = _pick_dl_button(_avast_ctrls(w), AVAST_RESULT_KW)
-                     if hit is not None:
-                         nm = _ctl_name(hit)
-                         if click_element_robust(hit, "PostInstall-AVAST"):
-                             real_hit = True; log_msg("PostInstall-AVAST", f"Sweep {rd}: UIA clicked '{nm}'"); time.sleep(1.5)
-                     g = _avast_green_button(w)
-                     if g is not None:
-                         for k in range(2):
-                             gx, gy = g[0] + random.randint(-6, 6), g[1] + random.randint(-4, 4)
-                             if _win_click_at(gx, gy, "pyautogui" if k == 0 else "win32"):
-                                 real_hit = True; log_msg("PostInstall-AVAST", f"Sweep {rd}: green button detected - clicked ({gx},{gy})")
-                             time.sleep(random.uniform(0.8, 1.5))
-                     n = _avast_zone_clicks(w, n=random.randint(2, 3))
-                     log_msg("PostInstall-AVAST", f"Sweep {rd}: {n} zone click(s) done")
-                     if real_hit and rounds < cap:
-                         rounds += 1; log_msg("PostInstall-AVAST", f"A real button was clicked - sweep extended to {rounds} rounds")
+                     # Prefer Opera-style multilingual UIA click
+                     hit = click_opera_button_multilingual(desktop, w, "avast",
+                         keyword_list=AVAST_RESULT_KW, label=f"RESULT-{rd}",
+                         fallback_coords=None)
+                     if hit:
+                         log_msg("PostInstall-AVAST", f"Sweep {rd}: UIA ok")
+                         time.sleep(1.2)
+                     n = _avast_zone_clicks(w, n=random.randint(1, 2))
+                     if n:
+                         log_msg("PostInstall-AVAST", f"Sweep {rd}: zone {n}")
                  except Exception as e:
-                     log_msg("PostInstall-AVAST", f"Sweep {rd} error: {e}")
-             log_msg("PostInstall-AVAST", "=== Result sweep finished ===")
+                     log_msg("PostInstall-AVAST", f"Sweep {rd} err: {e}")
+             log_msg("PostInstall-AVAST", "Sweep done")
          def avast_post_install_sequence(max_secs=300):
-             log_msg("PostInstall-AVAST", "=== Avast post-install sequence starting ===")
+             log_msg("PostInstall-AVAST", "=== Avast post-install (Opera-style ML clicks) ===")
              _WSL_STOP["stop"] = False
              threading.Thread(target=_wsl_watchdog, daemon=True).start()
              t0 = time.time(); end = t0 + max_secs
              last_launch = 0; main_seen = None; clicks = 0; scan_done = False
+             desktop = Desktop(backend="uia")
              try:
                  while time.time() < end and not scan_done:
                      try:
                          kill_wsl_popups("WSL-Guard")
                          w = _avast_window()
                          if w is None:
-                             if time.time() - t0 >= 20 and time.time() - last_launch >= 15:
+                             if time.time() - t0 >= 18 and time.time() - last_launch >= 14:
                                  last_launch = time.time(); _avast_launch()
-                             time.sleep(3); continue
+                             time.sleep(2.5); continue
                          if main_seen is None:
-                             main_seen = time.time(); log_msg("PostInstall-AVAST", "Avast window: " + (w.window_text() or ""))
+                             main_seen = time.time(); log_msg("PostInstall-AVAST", "Window: " + (w.window_text() or "")[:50])
                          _bring_avast_front(w)
                          try: w.set_focus()
                          except Exception: pass
-                         title = (w.window_text() or "").lower()
-                         ctrls = _avast_ctrls(w)
-                         scan = _pick_dl_button(ctrls, ["run smart scan"])
-                         if scan is not None:
-                             wait = random.uniform(10, 15)
-                             log_msg("PostInstall-AVAST", f"RUN SMART SCAN visible - waiting {wait:.1f}s before clicking")
-                             t_w = time.time() + wait
-                             while time.time() < t_w:
-                                 kill_wsl_popups("WSL-Guard"); time.sleep(1.0)
-                             _bring_avast_front(w)
-                             for att in range(1, 5):
-                                 kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
-                                 scan = _pick_dl_button(_avast_ctrls(w), ["run smart scan"])
-                                 if scan is None:
-                                     log_msg("PostInstall-AVAST", "RUN SMART SCAN no longer visible - scan has started"); break
-                                 try:
-                                     sr = scan.rectangle(); cx, cy = sr.mid_point().x, sr.mid_point().y
-                                 except Exception:
-                                     r = w.rectangle(); cx, cy = int(r.left + 0.568 * r.width()), int(r.top + 0.655 * r.height())
-                                 meth = ("pyautogui", "win32", "uia", "pyautogui")[att - 1]
-                                 if meth == "uia":
-                                     ok = click_element_robust(scan, "PostInstall-AVAST")
-                                 else:
-                                     ok = _win_click_at(cx + random.randint(-6, 6), cy + random.randint(-4, 4), meth)
-                                 log_msg("PostInstall-AVAST", f"RUN SMART SCAN click attempt {att}/4 via {meth} at ({cx},{cy}) ok={ok}")
-                                 time.sleep(random.uniform(2.5, 4.0))
+                         # Setup buttons via Opera-style multilingual clicker
+                         if click_opera_button_multilingual(desktop, w, "avast",
+                                 keyword_list=AVAST_BTN_KW, label="SETUP", fallback_coords=None):
+                             clicks += 1; time.sleep(1.8); continue
+                         # RUN SMART SCAN via multilingual + hard click fallbacks
+                         scan_hit = click_opera_button_multilingual(desktop, w, "avast",
+                             keyword_list=AVAST_SCAN_KW, label="SMARTSCAN", fallback_coords=None)
+                         if scan_hit:
+                             log_msg("PostInstall-AVAST", "RUN SMART SCAN clicked via UIA ML")
                              scan_done = True; break
-                         b = _pick_dl_button(ctrls, AVAST_BTN_KW)
-                         if b is not None and click_element_robust(b, "PostInstall-AVAST"):
-                             clicks += 1; time.sleep(2); continue
-                         if "setup" not in title and time.time() - main_seen >= 8:
-                             wait = random.uniform(10, 15)
-                             log_msg("PostInstall-AVAST", f"Smart Scan button not visible to UIA - waiting {wait:.1f}s then clicking by position")
+                         # Position + hard press/release fallbacks (same spirit as Opera robust clicks)
+                         if "setup" not in (w.window_text() or "").lower() and time.time() - main_seen >= 8:
+                             wait = random.uniform(10, 14)
+                             log_msg("PostInstall-AVAST", f"pos fallback wait {wait:.0f}s")
                              t_w = time.time() + wait
                              while time.time() < t_w:
-                                 kill_wsl_popups("WSL-Guard"); time.sleep(1.0)
+                                 kill_wsl_popups("WSL-Guard"); time.sleep(0.9)
                              r = w.rectangle()
-                             x, y = int(r.left + 0.568 * r.width()), int(r.top + 0.655 * r.height())
-                             _mouse_click_scan_safely(w, x, y, tries=4)
-                             log_msg("PostInstall-AVAST", f"RUN SMART SCAN clicked by mouse near ({x},{y})"); scan_done = True
+                             cx = int(r.left + 0.568 * r.width()); cy = int(r.top + 0.655 * r.height())
+                             for att in range(4):
+                                 kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
+                                 jx, jy = cx + random.randint(-7, 7), cy + random.randint(-4, 4)
+                                 meth = ("pyautogui", "win32", "pyautogui", "win32")[att]
+                                 if _win_click_at(jx, jy, meth):
+                                     log_msg("PostInstall-AVAST", f"pos {att+1} {meth}")
+                                 time.sleep(random.uniform(2.2, 3.5))
+                             scan_done = True; break
                      except Exception as e:
-                         log_msg("PostInstall-AVAST", f"loop error: {e}")
-                     time.sleep(3)
+                         log_msg("PostInstall-AVAST", f"loop: {e}")
+                     time.sleep(2.5)
                  if scan_done:
                      avast_result_sweep()
              finally:
                  _WSL_STOP["stop"] = True
-             log_msg("PostInstall-AVAST", f"=== Avast post-install sequence finished (setup clicks={clicks}, scan={scan_done}) ===")
+             log_msg("PostInstall-AVAST", f"Avast done setup={clicks} scan={scan_done}")
          import threading
          LAND_JOB = re.sub(r"[^0-9]", "", str(_CREDS.get("job_num", "") or ""))
          LAND_FILE = os.path.join(tempfile.gettempdir(), "landing.log")
@@ -7739,14 +7581,14 @@ jobs:
              desktop = Desktop(backend="uia")
              start_time = time.time()
              proxy_auth_time = start_time
-             log_msg("UI-Engine", f"Started. Action: {action_mode.upper()} | Type: {software_type} | Profile: {profile_tag}")
-             log_msg("UI-Engine", f"Target URL: {TARGET_URL}")
+             log_msg("UI-Engine", f"Start {action_mode}/{software_type}/{profile_tag}")
+             log_msg("UI-Engine", f"URL {TARGET_URL[:60]}")
              if not TARGET_URL or TARGET_URL.strip() == "":
-                 log_msg("UI-Engine", "FATAL: TARGET_URL is empty. Exiting.")
+                 log_msg("UI-Engine", "FATAL empty URL")
                  sys.exit(1)
-             log_msg("UI-Engine", "Booting Edge via verified launcher...")
+             log_msg("UI-Engine", "Boot Edge")
              if not verify_edge_launch(TARGET_URL, EDGE_EXE, PROXY_SERVER, USE_PROXY, LANG_CODE, ACCEPT_LANG, APPLY_MASKING, TZ_IANA):
-                 log_msg("UI-Engine", "FATAL: Could not verify Edge launch. Exiting.")
+                 log_msg("UI-Engine", "FATAL Edge launch")
                  sys.exit(1)
              download_clicked = False
              download_started = False
@@ -8436,13 +8278,10 @@ jobs:
              $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($call))
              $watcher = Start-Process -FilePath "pwsh" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -WindowStyle Hidden -PassThru
          }
-         Write-Host "[System] Closing any lingering Edge processes..." -ForegroundColor DarkGray
-         Stop-Process -Name "msedge" -Force -ErrorAction SilentlyContinue
+                  Stop-Process -Name "msedge" -Force -ErrorAction SilentlyContinue
          Start-Sleep -Seconds 2
-         Write-Host "[System] UI-Engine (Python) will autonomously manage Edge..." -ForegroundColor Cyan
-         Write-Host "========== RUNTIME EXECUTION ==========" -ForegroundColor Cyan
-         if ($env:ACTION_MODE -eq "install") {
-             Write-Host "[Runtime] Operating in INSTALL pathway. Monitoring watcher job..." -ForegroundColor Cyan
+                           if ($env:ACTION_MODE -eq "install") {
+             Write-Host "[Runtime] INSTALL pathway"
              $deadline = (Get-Date).AddSeconds($timeoutSecs)
              $shown = 0
              $found = $false
@@ -8655,12 +8494,12 @@ jobs:
          }
          if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
          Show-Landing
-         Write-Host "[Runtime] Install job concluded. Task complete." -ForegroundColor Green
+         Write-Host "[Runtime] Install done"
          if (Test-Path "$env:TEMP\software_downloaded_success.flag") {
-             Write-Host "[Runtime] Software downloaded and installed successfully." -ForegroundColor Green
+             Write-Host "[Runtime] Software OK"
              "SOFTWARE_DOWNLOADED=true" | Out-File -FilePath $env:GITHUB_ENV -Append
          } else {
-             Write-Host "[Runtime] Software NOT downloaded. Skipping Keep-Alive." -ForegroundColor Yellow
+             Write-Host "[Runtime] No software - skip keepalive"
          }
       - name: "Failure Guard (cancel run if N consecutive devices fail at the same step)"
         if: "env.LIVE_SKIP != '1' && (failure() && fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel != 'Disabled')"
@@ -8683,7 +8522,7 @@ jobs:
          except ValueError:
              TH = 3
          TH = max(1, min(5, TH))
-         print(f"Failure Guard active. Threshold = {TH} consecutive device failures at the same step.")
+         print(f"Failure Guard TH={TH}")
          REPO = os.environ["REPO"]
          RUN_ID = os.environ["RUN_ID"]
          ME = os.environ.get("JOB_DISPLAY_NAME", "")
@@ -8738,12 +8577,10 @@ jobs:
                  trigger_step = step_name
                  break
          if not cancel:
-             print(f"No step has reached the threshold of {TH} device failures. Continuing.")
+             print("No cancel threshold met")
              sys.exit(0)
-         print("=" * 60)
-         print(f"CANCEL TRIGGERED: {len(failed_by_step.get(trigger_step, []))} devices failed at step '{trigger_step}' (threshold={TH})")
-         print("=" * 60)
-         st, res = api("POST", f"/repos/{REPO}/actions/runs/{RUN_ID}/cancel")
+                  print(f"CANCEL TRIGGERED: {len(failed_by_step.get(trigger_step, []))} devices failed at step '{trigger_step}' (threshold={TH})")
+                  st, res = api("POST", f"/repos/{REPO}/actions/runs/{RUN_ID}/cancel")
          if st in (202, 200):
              print("Successfully requested cancellation of the workflow run.")
          else:
@@ -8786,10 +8623,9 @@ jobs:
              }
          }
          Send-LiveLog "[KeepAlive] Runner online for $($env:KEEP_ALIVE_INPUT)" -Force
-         Write-Host "Session lifecycle fully executed." -ForegroundColor Green
-         $durationMins = [int]($env:KEEP_ALIVE_INPUT -replace '[^\d]', '')
+                  $durationMins = [int]($env:KEEP_ALIVE_INPUT -replace '[^\d]', '')
          $durationSecs = $durationMins * 60
-         Write-Host "Leaving runner online for $durationMins minutes ($durationSecs seconds)..." -ForegroundColor Cyan
+         Write-Host "Keep-alive $durationMins min"
          Start-Sleep -Seconds $durationSecs
       - name: Report Job Finished
         if: always()
@@ -8853,10 +8689,8 @@ jobs:
          for ref in refs:
              tail = ref.split(f"ipclaims/{RUN}/", 1)[1] if f"ipclaims/{RUN}/" in ref else ref.split(f"ipclaim-{RUN}-", 1)[-1]
              ips.append(tail)
-         print("=" * 60)
-         print(f" UNIQUE-IP RECORDS FOR THIS RUN: {len(ips)} unique exit IP(s) were used")
-         print("=" * 60)
-         for ip in sorted(ips):
+                  print(f" UNIQUE-IP RECORDS FOR THIS RUN: {len(ips)} unique exit IP(s) were used")
+                  for ip in sorted(ips):
              print(f"  {ip}")
          summ = os.environ.get("GITHUB_STEP_SUMMARY")
          if summ:

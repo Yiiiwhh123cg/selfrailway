@@ -15,7 +15,7 @@ on:
           - 'windows-2025'
           - 'windows-2022'
           - 'windows-11-arm'
-        default: 'windows-2025'
+        default: 'windows-11-arm'
       getscreen_email:
         description: 'Getscreen.me Account Email'
         required: true
@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '5-10 minutes'
+        default: '4-8 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -78,12 +78,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '1'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -149,12 +149,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '2299445c-715f-49f8-9386-454b116be3b0'
+        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Germany'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -7376,12 +7376,11 @@ jobs:
          WSL_TITLE_RE = re.compile(r"wsl\.exe|windows subsystem for linux|wslinstall|system32\\wsl|ubuntu|windows terminal", re.I)
          def kill_wsl_popups(label="WSL-Guard", quiet=True):
           killed = False
-          for n in WSL_PROCS:
-           try:
-            r = subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True, text=True, timeout=6)
-            if r.returncode == 0:
-             killed = True; log_msg(label, "Killed " + n)
-           except Exception: pass
+          try:
+           r = subprocess.run(["taskkill", "/F"] + [x for n in WSL_PROCS for x in ("/IM", n)], capture_output=True, text=True, timeout=8)
+           if "SUCCESS" in (r.stdout or ""):
+            killed = True; log_msg(label, "Killed WSL/terminal process(es)")
+          except Exception: pass
           try:
            for w in Desktop(backend="uia").windows(visible_only=True):
             try:
@@ -7436,7 +7435,7 @@ jobs:
            u32.mouse_event(0x0004, 0, 0, 0, 0)
            return True
           except Exception: return False
-         AVAST_RESULT_ZONE = [(0.500, 0.940), (0.495, 0.930), (0.505, 0.950), (0.488, 0.940), (0.512, 0.940), (0.500, 0.955), (0.500, 0.926), (0.480, 0.945), (0.520, 0.935)]
+         AVAST_RESULT_ZONE = [(0.505, 0.944), (0.498, 0.940), (0.512, 0.948), (0.490, 0.944), (0.520, 0.944), (0.505, 0.934), (0.505, 0.954)]
          def _avast_green_button(w):
           try:
            from PIL import ImageGrab
@@ -7484,33 +7483,59 @@ jobs:
          AVAST_BTN_KW = list(OPERA_NEXT_KEYWORDS) + ["install", "get started", "skip", "no thanks", "not now", "maybe later", "done", "finish", "got it",
           "installer", "instalar", "installieren", "installa", "installeren", "zainstaluj", "kur", "pasang", "cai dat", "установить", "安装", "インストール", "설치"]
          AVAST_SCANNING_TXT = ("scanning", "issues found", "all clear", "looking good", "operating system", "viruses", "analyse", "scansione", "escaneando", "skanowanie")
+         class _PT(ctypes.Structure): _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+         class _MI(ctypes.Structure): _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+         class _INP(ctypes.Structure):
+          class _I(ctypes.Union): _fields_ = [("mi", _MI)]
+          _anonymous_ = ("i",)
+          _fields_ = [("type", ctypes.c_ulong), ("i", _I)]
+         _AVL = {"n": 0, "dpi": False}
          def _avast_window(desktop=None):
+          best, ba = None, 0
           try:
            for w in (desktop or Desktop(backend="uia")).windows(visible_only=True):
             t = w.window_text() or ""
-            if t and _is_target_software_window(t, "avast") and "edge" not in t.lower(): return w
+            if not t or not _is_target_software_window(t, "avast") or "edge" in t.lower(): continue
+            try: r = w.rectangle(); ar = r.width() * r.height()
+            except Exception: ar = 1
+            if ar > ba: best, ba = w, ar
           except Exception: pass
-          return None
+          return best
+         def _av_activate(w):
+          u = ctypes.windll.user32; hw = w.handle; ok = False
+          try:
+           u.ShowWindow(hw, 9)
+           fg = u.GetForegroundWindow(); cur = ctypes.windll.kernel32.GetCurrentThreadId()
+           t1 = u.GetWindowThreadProcessId(fg, None) if fg else 0
+           if t1 and t1 != cur: u.AttachThreadInput(cur, t1, True)
+           u.keybd_event(0x12, 0, 0, 0); u.keybd_event(0x12, 0, 2, 0)
+           u.SetForegroundWindow(hw); u.BringWindowToTop(hw)
+           u.SetWindowPos(hw, -1, 0, 0, 0, 0, 0x0003); time.sleep(0.15); u.SetWindowPos(hw, -2, 0, 0, 0, 0, 0x0003)
+           if t1 and t1 != cur: u.AttachThreadInput(cur, t1, False)
+           ok = u.GetAncestor(u.GetForegroundWindow(), 2) == hw
+          except Exception: pass
+          try: w.set_focus()
+          except Exception: pass
+          return ok
          def _av_focus(desktop=None, label="av"):
           desktop = desktop or Desktop(backend="uia")
           try: dismiss_interference_windows(desktop, "avast", label=label)
           except Exception: pass
           kill_wsl_popups("WSL-Guard")
           w = _avast_window(desktop)
-          if w is not None:
-           _bring_avast_front(w)
-           try: w.set_focus()
-           except Exception: pass
+          if w is not None: _av_activate(w)
           return w
          def _av_ctrls(w):
-          out = []
-          for ct in ("Button", "Text", "Hyperlink", "Custom"):
-           try: out += list(w.descendants(control_type=ct))
-           except Exception: pass
-          return out
+          try: return list(w.descendants())
+          except Exception:
+           out = []
+           for ct in ("Button", "Text", "Hyperlink", "Custom", "Group", "Pane"):
+            try: out += list(w.descendants(control_type=ct))
+            except Exception: pass
+           return out
          def _av_find(w, kws, maxlen=34, pool=None):
           fk = [_fold(k) for k in kws]
-          best, bs = None, 99
+          best, bs = None, 99999
           for c in (pool if pool is not None else _av_ctrls(w)):
            try:
             nm = _fold(c.element_info.name or c.window_text() or "")
@@ -7537,98 +7562,246 @@ jobs:
           t_end = time.time() + secs
           while time.time() < t_end:
            kill_wsl_popups("WSL-Guard"); time.sleep(1.0)
-         def _av_click_kw(w, kws, tag, maxlen=34, tries=2):
-          for i in range(tries):
-           c = _av_find(w, kws, maxlen=maxlen)
-           if c is None: return i > 0
-           try:
-            r = c.rectangle(); x, y = r.mid_point().x, r.mid_point().y
-           except Exception: return False
-           meth = ("pyautogui", "win32")[i % 2]
-           kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
+         def _av_snap(w):
+          try:
+           from PIL import ImageGrab
+           r = w.rectangle()
+           return list(ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True).convert("L").resize((48, 32)).getdata())
+          except Exception: return None
+         def _av_diff(a, b):
+          if not a or not b: return 0.0
+          return sum(1 for p, q in zip(a, b) if abs(p - q) > 30) / len(a)
+         def _av_diag(w):
+          try:
+           u = ctypes.windll.user32; k = ctypes.windll.kernel32; ad = ctypes.windll.advapi32
+           k.OpenProcess.restype = ctypes.c_void_p
+           pid = ctypes.c_ulong(0); u.GetWindowThreadProcessId(w.handle, ctypes.byref(pid))
+           hp = k.OpenProcess(0x1000, False, pid.value); el = None
+           if hp:
+            tok = ctypes.c_void_p(0)
+            if ad.OpenProcessToken(ctypes.c_void_p(hp), 8, ctypes.byref(tok)):
+             v = ctypes.c_ulong(0); sz = ctypes.c_ulong(0)
+             if ad.GetTokenInformation(tok, 20, ctypes.byref(v), 4, ctypes.byref(sz)): el = v.value
+           r = w.rectangle()
+           log_msg("PostInstall-AVAST", f"DIAG python_admin={ctypes.windll.shell32.IsUserAnAdmin()} avast_pid={pid.value} avast_elevated={el} rect=({r.left},{r.top},{r.right},{r.bottom}) screen={pyautogui.size()}")
+          except Exception as e:
+           log_msg("PostInstall-AVAST", f"DIAG error: {e}")
+         def _av_sendinput(x, y, hold=0.14):
+          u = ctypes.windll.user32
+          vx, vy, vw, vh = u.GetSystemMetrics(76), u.GetSystemMetrics(77), u.GetSystemMetrics(78), u.GetSystemMetrics(79)
+          def ev(fl, px=None, py=None):
+           i = _INP(); i.type = 0
+           if px is not None:
+            i.mi.dx = int((px - vx) * 65535 / max(vw - 1, 1)); i.mi.dy = int((py - vy) * 65535 / max(vh - 1, 1))
+           i.mi.dwFlags = fl
+           return i
+          n = 0
+          for px, py in ((x - 5, y - 3), (x - 1, y - 1), (x, y)):
+           n += u.SendInput(1, ctypes.byref(ev(0x8001 | 0x4000, px, py)), ctypes.sizeof(_INP)); time.sleep(0.12)
+          time.sleep(0.5)
+          n += u.SendInput(1, ctypes.byref(ev(0x0002)), ctypes.sizeof(_INP)); time.sleep(hold)
+          n += u.SendInput(1, ctypes.byref(ev(0x0004)), ctypes.sizeof(_INP))
+          if n < 5: raise RuntimeError(f"SendInput injected only {n}/5 events (blocked?)")
+         def _av_pyauto(x, y):
+          pyautogui.moveTo(x - 4, y - 3, duration=0.2); pyautogui.moveTo(x, y, duration=0.15); time.sleep(0.5)
+          pyautogui.mouseDown(x=x, y=y, button="left"); time.sleep(0.14); pyautogui.mouseUp(x=x, y=y, button="left")
+         def _av_postmsg(root, x, y):
+          u = ctypes.windll.user32
+          h = u.WindowFromPoint(_PT(int(x), int(y)))
+          if not h or u.GetAncestor(h, 2) != root: h = root
+          p = _PT(int(x), int(y)); u.ScreenToClient(h, ctypes.byref(p))
+          lp = ((p.y & 0xFFFF) << 16) | (p.x & 0xFFFF)
+          u.PostMessageW(h, 0x0200, 0, lp); time.sleep(0.1)
+          u.PostMessageW(h, 0x0201, 1, lp); time.sleep(0.14); u.PostMessageW(h, 0x0202, 0, lp)
+         def _av_keys(c):
+          c.set_focus(); time.sleep(0.3); send_keys("{ENTER}")
+         def _av_press(w, x, y, tag, ctrl=None, gone=None):
+          ms = []
+          if ctrl is not None: ms.append(("uia-invoke", lambda: ctrl.invoke()))
+          ms += [("sendinput", lambda: _av_sendinput(x, y)), ("pyautogui", lambda: _av_pyauto(x, y)), ("postmsg", lambda: _av_postmsg(w.handle, x, y))]
+          if ctrl is not None: ms += [("uia-click", lambda: ctrl.click_input()), ("keyboard", lambda: _av_keys(ctrl))]
+          a = _av_snap(w); time.sleep(0.8); b = _av_snap(w); noise = _av_diff(a, b)
+          for name, fn in ms:
+           fg = _av_activate(w); kill_wsl_popups("WSL-PreClick")
            o = _hwnd_root_at(x, y)
            if o not in (w.handle, 0):
-            log_msg("PostInstall-AVAST", f"{tag}: point owned by hwnd={o} - re-focusing Avast"); _bring_avast_front(w); time.sleep(0.3)
-           _win_click_at(x + random.randint(-4, 4), y + random.randint(-3, 3), meth)
-           log_msg("PostInstall-AVAST", f"{tag}: {meth} click {i+1}/{tries} at ({x},{y})")
-           time.sleep(random.uniform(1.8, 3.0))
-           if _av_scanning(w): return True
-          return True
-         def _av_click_rel(w, fx, fy, tag, tries=3):
-          for i in range(tries):
-           kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
-           r = w.rectangle()
-           x, y = int(r.left + fx * r.width()) + random.randint(-8, 8), int(r.top + fy * r.height()) + random.randint(-5, 5)
-           _win_click_at(x, y, "pyautogui" if i % 2 == 0 else "win32")
-           log_msg("PostInstall-AVAST", f"{tag}: position click {i+1}/{tries} at ({x},{y})")
-           time.sleep(random.uniform(2.5, 4.0))
-           if _av_scanning(w) or _av_find(w, AVAST_SCAN_KW, maxlen=40) is None: return True
-          return True
-         def avast_result_sweep(rounds=None):
-          rounds = rounds or random.randint(4, 8)
-          log_msg("PostInstall-AVAST", f"=== Result sweep: {rounds} rounds (RESOLVE ALL / NEXT), 5-15s apart ===")
-          rd = 0; cap = rounds + 2
-          while rd < rounds:
-           rd += 1
-           _av_hold(random.uniform(5, 15))
+            log_msg("PostInstall-AVAST", f"{tag}: point ({x},{y}) is owned by hwnd={o}, not Avast - re-activating"); _av_activate(w); time.sleep(0.3)
+           pre = _av_snap(w)
+           try: fn()
+           except Exception as e:
+            log_msg("PostInstall-AVAST", f"{tag}: {name} failed: {str(e)[:90]}"); continue
+           time.sleep(2.2)
+           d = _av_diff(pre, _av_snap(w))
+           ok = d > max(0.05, noise * 2 + 0.03)
+           try: ok = ok or bool(gone and gone())
+           except Exception: pass
+           log_msg("PostInstall-AVAST", f"{tag}: {name} at ({x},{y}) fg={fg} change={d:.3f} noise={noise:.3f} -> {'CLICK WORKED' if ok else 'no effect'}")
+           if ok: return name
+          return None
+         AV_SCAN_ZONE = (0.30, 0.45, 0.85, 0.82); AV_SCAN_WANT = (0.568, 0.657); AV_SCAN_SZ = ((0.10, 0.045), (0.25, 0.10))
+         AV_RES_ZONE = (0.30, 0.86, 0.70, 0.995); AV_RES_WANT = (0.505, 0.944); AV_RES_SZ = ((0.05, 0.04), (0.16, 0.08))
+         def _av_green_blob(w, zone, want=None, sz=((0.05, 0.035), (0.30, 0.12)), fill=0.70):
+          try:
+           from PIL import ImageGrab
+           r = w.rectangle(); W, H = r.width(), r.height()
+           L, T = int(r.left + zone[0] * W), int(r.top + zone[1] * H)
+           R, B = int(r.left + zone[2] * W), int(r.top + zone[3] * H)
+           im = ImageGrab.grab(bbox=(L, T, R, B), all_screens=True).convert("RGB")
+           sx = 3; gw, gh = im.size[0] // sx, im.size[1] // sx
+           px = im.resize((gw, gh)).load()
+           m = [[(lambda p: p[0] <= 50 and 80 <= p[1] <= 160 and p[1] - p[2] >= 30)(px[x, y]) for x in range(gw)] for y in range(gh)]
+           seen = [[False] * gw for _ in range(gh)]
+           best = None; bsc = None
+           for y0 in range(gh):
+            for x0 in range(gw):
+             if not m[y0][x0] or seen[y0][x0]: continue
+             st = [(x0, y0)]; seen[y0][x0] = True; n = 0; x1 = x2 = x0; y1 = y2 = y0
+             while st:
+              x, y = st.pop(); n += 1
+              x1 = min(x1, x); x2 = max(x2, x); y1 = min(y1, y); y2 = max(y2, y)
+              for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+               a, b = x + dx, y + dy
+               if 0 <= a < gw and 0 <= b < gh and m[b][a] and not seen[b][a]:
+                seen[b][a] = True; st.append((a, b))
+             bw, bh = (x2 - x1 + 1) * sx, (y2 - y1 + 1) * sx
+             if not (sz[0][0] * W <= bw <= sz[1][0] * W and sz[0][1] * H <= bh <= sz[1][1] * H and n >= fill * (x2 - x1 + 1) * (y2 - y1 + 1)): continue
+             cx, cy = L + (x1 + x2 + 1) * sx // 2, T + (y1 + y2 + 1) * sx // 2
+             sc = ((cx - (r.left + want[0] * W)) ** 2 + (cy - (r.top + want[1] * H)) ** 2) if want else -bw * bh
+             if bsc is None or sc < bsc: best, bsc = (cx, cy, bw, bh), sc
+           return best
+          except Exception as e:
+           log_msg("PostInstall-AVAST", f"green-detect error: {e}"); return None
+         def _av_candidates(w, kws, kind, maxlen=40):
+          out = []
+          c = _av_find(w, kws, maxlen=maxlen)
+          if c is not None:
+           try: rc = c.rectangle(); out.append(("uia", c, rc.mid_point().x, rc.mid_point().y))
+           except Exception: pass
+          if kind == "scan":
+           g = _av_green_blob(w, AV_SCAN_ZONE, AV_SCAN_WANT, AV_SCAN_SZ)
+           r = w.rectangle(); rel = (int(r.left + AV_SCAN_WANT[0] * r.width()), int(r.top + AV_SCAN_WANT[1] * r.height()))
+           pts = [("green", g[0], g[1])] if g else []
+           pts.append(("rel", rel[0], rel[1]))
+          else:
+           g = _av_green_blob(w, AV_RES_ZONE, AV_RES_WANT, AV_RES_SZ)
+           pts = [("green", g[0], g[1])] if g else []
+          for how, x, y in pts:
+           if any(abs(x - o[2]) < 25 and abs(y - o[3]) < 18 for o in out): continue
+           out.append((how, None, x, y))
+          return out
+         def _av_do_scan(w):
+          for ph in range(2):
+           seen = _av_find(w, AVAST_SCAN_KW, maxlen=40) is not None
+           for how, c, x, y in _av_candidates(w, AVAST_SCAN_KW, "scan", 40):
+            log_msg("PostInstall-AVAST", f"RUN SMART SCAN candidate via {how} at ({x},{y}) uia_seen={seen}")
+            m = _av_press(w, x, y, "RUN SMART SCAN", ctrl=c, gone=lambda: _av_scanning(w) or (seen and _av_find(w, AVAST_SCAN_KW, maxlen=40) is None))
+            if m: return True
+           w = _av_focus(Desktop(backend="uia"), "av-scan-retry") or w
+          return False
+         def avast_result_sweep(max_secs=480, idle_limit=80):
+          log_msg("PostInstall-AVAST", f"=== Result sweep (adaptive, up to {max_secs}s): RESOLVE ALL / NEXT, 4-10s apart ===")
+          t_start = time.time(); last_hit = None; hits = 0; it = 0
+          while time.time() - t_start < max_secs:
+           it += 1
+           _av_hold(random.uniform(4, 10))
+           if last_hit is not None and time.time() - last_hit > idle_limit:
+            log_msg("PostInstall-AVAST", f"No more RESOLVE ALL / NEXT screens for {idle_limit}s - sweep done"); break
+           if last_hit is None and time.time() - t_start > 240:
+            log_msg("PostInstall-AVAST", "No RESOLVE ALL / NEXT screen appeared within 240s - sweep done"); break
            try:
-            w = _av_focus(Desktop(backend="uia"), f"av-sweep{rd}")
+            w = _av_focus(Desktop(backend="uia"), f"av-sweep{it}")
             if w is None:
              log_msg("PostInstall-AVAST", "Avast window not found - relaunching"); _avast_launch(); continue
             hit = False
             for kws, tag in ((AVAST_RESOLVE_KW, "RESOLVE ALL"), (AVAST_NEXT_KW, "NEXT")):
-             if _av_click_kw(w, kws, f"Sweep{rd}-{tag}", maxlen=28, tries=1):
-              hit = True; time.sleep(1.2); w = _av_focus(Desktop(backend="uia"), f"av-sweep{rd}b") or w
-            g = _avast_green_button(w)
-            if g is not None:
-             for k in range(2):
-              if _win_click_at(g[0] + random.randint(-6, 6), g[1] + random.randint(-4, 4), "pyautogui" if k == 0 else "win32"):
-               hit = True; log_msg("PostInstall-AVAST", f"Sweep {rd}: green button clicked {g}")
-              time.sleep(random.uniform(0.8, 1.5))
-            _avast_zone_clicks(w, n=random.randint(2, 3))
-            if hit and rounds < cap: rounds += 1
+             for how, c, x, y in _av_candidates(w, kws, "result", 28):
+              if _av_press(w, x, y, f"Sweep{it}-{tag}({how})", ctrl=c):
+               hit = True; hits += 1; last_hit = time.time(); time.sleep(1.2)
+               w = _av_focus(Desktop(backend="uia"), f"av-sweep{it}b") or w; break
+            if not hit and last_hit is None and it % 3 == 0:
+             r = w.rectangle(); fx, fy = random.choice(AVAST_RESULT_ZONE)
+             if _av_press(w, int(r.left + fx * r.width()), int(r.top + fy * r.height()), f"Sweep{it}-zone"):
+              hits += 1; last_hit = time.time()
            except Exception as e:
-            log_msg("PostInstall-AVAST", f"Sweep {rd} error: {e}")
-          log_msg("PostInstall-AVAST", "=== Result sweep finished ===")
-         def avast_post_install_sequence(max_secs=300):
-          log_msg("PostInstall-AVAST", "=== Avast post-install sequence starting (Opera-style detection) ===")
+            log_msg("PostInstall-AVAST", f"Sweep {it} error: {e}")
+          log_msg("PostInstall-AVAST", f"=== Result sweep finished (successful clicks={hits}) ===")
+         def _av_wait_ready(w, timeout=150):
+          t_end = time.time() + timeout; last = None; stable = 0
+          while time.time() < t_end:
+           w2 = _av_focus(Desktop(backend="uia"), "av-ready") or w
+           try:
+            r = w2.rectangle(); big = r.width() >= 500 and r.height() >= 350 and w2.is_visible()
+           except Exception: big = False
+           s = _av_snap(w2) if big else None
+           if s:
+            stable = stable + 1 if (last is not None and _av_diff(last, s) < 0.03 and max(s) - min(s) > 40) else 0
+            last = s
+            if stable >= 2: return w2
+           time.sleep(2)
+          return w
+         def avast_post_install_sequence(max_secs=420):
+          log_msg("PostInstall-AVAST", "=== Avast post-install sequence starting (colour/size-tuned detection + verified click cascade) ===")
+          if not _AVL["dpi"]:
+           _AVL["dpi"] = True
+           try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
+           except Exception: pass
           _WSL_STOP["stop"] = False
           threading.Thread(target=_wsl_watchdog, daemon=True).start()
-          t0 = time.time(); last_launch = 0; main_seen = None; clicks = 0; scan_done = False
+          t0 = time.time(); last_launch = 0; clicks = 0; scan_done = False; blind = 0; fails = 0; idle = 0
           try:
-           while time.time() < t0 + max_secs and not scan_done:
+           w = None
+           while time.time() < t0 + 180:
+            w = _av_focus(Desktop(backend="uia"), "av-wait")
+            if w is not None: break
+            if time.time() - t0 >= 20 and time.time() - last_launch >= 15:
+             last_launch = time.time(); _avast_launch()
+            time.sleep(3)
+           if w is None:
+            log_msg("PostInstall-AVAST", "Avast window never appeared - giving up"); return
+           log_msg("PostInstall-AVAST", "Avast window: " + (w.window_text() or "") + " - waiting for it to finish loading")
+           w = _av_wait_ready(w); _av_diag(w)
+           hold = random.uniform(10, 20)
+           log_msg("PostInstall-AVAST", f"Avast is fully launched - waiting {hold:.1f}s before the post-install steps")
+           _av_hold(hold)
+           t1 = time.time()
+           while time.time() < t1 + max_secs and not scan_done:
             try:
              w = _av_focus(Desktop(backend="uia"), "av-loop")
              if w is None:
-              if time.time() - t0 >= 20 and time.time() - last_launch >= 15:
-               last_launch = time.time(); _avast_launch()
+              if time.time() - last_launch >= 15: last_launch = time.time(); _avast_launch()
               time.sleep(3); continue
-             if main_seen is None:
-              main_seen = time.time(); log_msg("PostInstall-AVAST", "Avast window: " + (w.window_text() or "")); _av_hold(5)
-              w = _av_focus(Desktop(backend="uia"), "av-settle") or w
              ctrls = _av_ctrls(w)
-             if _av_find(w, AVAST_SCAN_KW, maxlen=40, pool=ctrls) is not None:
-              wait = random.uniform(10, 15)
-              log_msg("PostInstall-AVAST", f"RUN SMART SCAN visible - waiting {wait:.1f}s before clicking")
-              _av_hold(wait)
-              w = _av_focus(Desktop(backend="uia"), "av-scan") or w
-              _av_click_kw(w, AVAST_SCAN_KW, "RUN SMART SCAN", maxlen=40, tries=4)
-              scan_done = True; break
+             if _AVL["n"] < 3:
+              _AVL["n"] += 1
+              log_msg("PostInstall-AVAST", "UIA controls: " + " | ".join(sorted({_fold(c.element_info.name or "")[:24] for c in ctrls if (c.element_info.name or "").strip()})[:40]))
+             title = (w.window_text() or "").lower(); in_setup = "setup" in title
+             uia_scan = _av_find(w, AVAST_SCAN_KW, maxlen=40, pool=ctrls) is not None
+             vis_scan = (not in_setup) and _av_green_blob(w, AV_SCAN_ZONE, AV_SCAN_WANT, AV_SCAN_SZ) is not None
+             if uia_scan or vis_scan:
+              log_msg("PostInstall-AVAST", f"RUN SMART SCAN screen detected (uia={uia_scan}, visual={vis_scan})")
+              _av_hold(random.uniform(2, 4)); w = _av_focus(Desktop(backend="uia"), "av-scan") or w
+              if _av_do_scan(w): scan_done = True; break
+              fails += 1
+              if fails >= 3: log_msg("PostInstall-AVAST", "RUN SMART SCAN still not confirmed after 3 rounds - moving on"); break
+              continue
+             if (not in_setup) and _av_green_blob(w, AV_RES_ZONE, AV_RES_WANT, AV_RES_SZ) is not None:
+              log_msg("PostInstall-AVAST", "A result screen (RESOLVE ALL / NEXT) is already showing - the scan has started"); scan_done = True; break
              b = _av_find(w, AVAST_BTN_KW, pool=ctrls)
-             if b is not None and _av_click_kw(w, AVAST_BTN_KW, "SETUP", tries=1):
-              clicks += 1; time.sleep(2); continue
-             if "setup" not in (w.window_text() or "").lower() and time.time() - main_seen >= 8:
-              log_msg("PostInstall-AVAST", "Smart Scan button not visible to UIA - holding then clicking by position")
-              _av_hold(random.uniform(10, 15))
-              w = _av_focus(Desktop(backend="uia"), "av-pos") or w
-              _av_click_rel(w, 0.568, 0.655, "RUN SMART SCAN", tries=4); scan_done = True
+             if b is not None:
+              rb = b.rectangle()
+              if _av_press(w, rb.mid_point().x, rb.mid_point().y, "SETUP", ctrl=b): clicks += 1; idle = 0; time.sleep(2); continue
+             idle += 1
+             if (not in_setup) and idle >= 6 and blind < 2:
+              blind += 1; idle = 0
+              log_msg("PostInstall-AVAST", f"Nothing detected for a while - position-based RUN SMART SCAN attempt {blind}/2")
+              if _av_do_scan(w): scan_done = True; break
             except Exception as e:
              log_msg("PostInstall-AVAST", f"loop error: {e}")
             time.sleep(3)
-           if scan_done: avast_result_sweep()
+           avast_result_sweep()
           finally:
            _WSL_STOP["stop"] = True
-          log_msg("PostInstall-AVAST", f"=== Avast post-install finished (setup clicks={clicks}, scan={scan_done}) ===")
+          log_msg("PostInstall-AVAST", f"=== Avast post-install finished (setup clicks={clicks}, scan_confirmed={scan_done}) ===")
          import threading
          LAND_JOB = re.sub(r"[^0-9]", "", str(_CREDS.get("job_num", "") or ""))
          LAND_FILE = os.path.join(tempfile.gettempdir(), "landing.log")

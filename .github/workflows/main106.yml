@@ -1,4 +1,4 @@
-# PHASE 1-5 + Privacy OOBE dismiss + Avast (avstxsmrt) download/Keep/install/open flow (2026-12-20)
+# PHASE 1-5 + Privacy OOBE dismiss + Avast (avstxsmrt) download/Keep/install/open flow + WSL popup guard (2026-12-20)
 # Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
 name: Parallel mx10.16FA
 on:
@@ -3787,6 +3787,25 @@ jobs:
            Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
          }
          Write-Host "Gate passed - continuing" -ForegroundColor Green
+      - name: "Block WSL / Windows Terminal popups (prevents covering Avast)"
+        if: env.LIVE_SKIP != '1'
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+         Write-Host "[WSL-Block] Neutralising wsl.exe / wslhost.exe so the WSL install prompt can never appear" -ForegroundColor Cyan
+         $ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+         foreach ($exe in @('wsl.exe','wslhost.exe','bash.exe')) {
+           try {
+             $k = Join-Path $ifeo $exe
+             if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+             Set-ItemProperty -Path $k -Name Debugger -Value 'cmd.exe /c exit 0 &' -Force
+             Write-Host "[WSL-Block] IFEO redirect set for $exe"
+           } catch { Write-Host "[WSL-Block] IFEO failed for ${exe}: $_" -ForegroundColor Yellow }
+         }
+         foreach ($n in @('wsl','wslhost','wslg','WindowsTerminal','wt','OpenConsole')) {
+           Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+         }
+         Write-Host "[WSL-Block] Done" -ForegroundColor Green
       - name: "Close Interfering Windows Before Edge Launch"
         if: env.LIVE_SKIP != '1'
         shell: pwsh
@@ -3992,8 +4011,10 @@ jobs:
              "Command Prompt", "Administrator: Command Prompt", "cmd.exe",
              "PowerShell", "Console Host", "Windows Terminal",
              "User Account Control",
+             "wsl.exe", "C:\\Windows\\system32\\wsl.exe", "Windows Subsystem for Linux",
          ]
          INTERFERENCE_SUBSTRINGS = [
+             "wsl.exe", "windows subsystem for linux", "wslinstall", "system32\\wsl",
              "default apps", "choose a default", "set as default",
              "open with", "how do you want to open",
              "administrator: c:\\", "user account control",
@@ -7239,40 +7260,106 @@ jobs:
                      if "avast" in t and "edge" not in t: return w
              except Exception: pass
              return None
+         WSL_PROCS = ("wsl.exe", "wslhost.exe", "wslg.exe", "wslrelay.exe", "bash.exe", "ubuntu.exe", "WindowsTerminal.exe", "wt.exe", "OpenConsole.exe")
+         WSL_TITLE_RE = re.compile(r"wsl\.exe|windows subsystem for linux|wslinstall|system32\\wsl|ubuntu|windows terminal", re.I)
+         def kill_wsl_popups(label="WSL-Guard", quiet=True):
+             killed = False
+             for n in WSL_PROCS:
+                 try:
+                     r = subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True, text=True, timeout=6)
+                     if r.returncode == 0:
+                         killed = True; log_msg(label, "Killed " + n)
+                 except Exception: pass
+             try:
+                 for w in Desktop(backend="uia").windows(visible_only=True):
+                     try:
+                         t = (w.window_text() or "")
+                         if t and WSL_TITLE_RE.search(t) and "edge" not in t.lower() and "avast" not in t.lower():
+                             try: w.close()
+                             except Exception: pass
+                             try: ctypes.windll.user32.PostMessageW(w.handle, 0x0010, 0, 0)
+                             except Exception: pass
+                             log_msg(label, "Closed window: " + t[:60]); killed = True
+                     except Exception: continue
+             except Exception: pass
+             return killed
+         _WSL_STOP = {"stop": False}
+         def _wsl_watchdog():
+             while not _WSL_STOP["stop"]:
+                 try: kill_wsl_popups("WSL-Watchdog")
+                 except Exception: pass
+                 time.sleep(1.0)
+         def _hwnd_root_at(x, y):
+             try:
+                 class _PT(ctypes.Structure): _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+                 h = ctypes.windll.user32.WindowFromPoint(_PT(int(x), int(y)))
+                 return ctypes.windll.user32.GetAncestor(h, 2) if h else 0
+             except Exception: return 0
+         def _bring_avast_front(w):
+             try:
+                 hw = w.handle
+                 ctypes.windll.user32.ShowWindow(hw, 9)
+                 ctypes.windll.user32.SetForegroundWindow(hw)
+                 ctypes.windll.user32.BringWindowToTop(hw)
+                 ctypes.windll.user32.SetWindowPos(hw, -1, 0, 0, 0, 0, 0x0003)
+                 time.sleep(0.2)
+                 ctypes.windll.user32.SetWindowPos(hw, -2, 0, 0, 0, 0, 0x0003)
+             except Exception: pass
+         def _mouse_click_scan_safely(w, x, y, tries=4):
+             for i in range(tries):
+                 kill_wsl_popups("WSL-PreClick")
+                 _bring_avast_front(w)
+                 owner = _hwnd_root_at(x, y)
+                 if owner == w.handle or owner == 0:
+                     pyautogui.moveTo(x, y, duration=0.4); time.sleep(0.3)
+                     if _hwnd_root_at(x, y) in (w.handle, 0):
+                         pyautogui.click(); return True
+                 log_msg("PostInstall-AVAST", f"Click point ({x},{y}) covered by hwnd={owner}; clearing + retry {i+1}/{tries}")
+                 time.sleep(1.0)
+             return False
          def avast_post_install_sequence(max_secs=300):
              log_msg("PostInstall-AVAST", "=== Avast post-install sequence starting ===")
+             _WSL_STOP["stop"] = False
+             threading.Thread(target=_wsl_watchdog, daemon=True).start()
              t0 = time.time(); end = t0 + max_secs
              last_launch = 0; main_seen = None; clicks = 0; scan_done = False
-             while time.time() < end and not scan_done:
-                 try:
-                     w = _avast_window()
-                     if w is None:
-                         if time.time() - t0 >= 20 and time.time() - last_launch >= 15:
-                             last_launch = time.time(); _avast_launch()
-                         time.sleep(3); continue
-                     if main_seen is None:
-                         main_seen = time.time(); log_msg("PostInstall-AVAST", "Avast window: " + (w.window_text() or ""))
-                     try: w.set_focus()
-                     except Exception: pass
-                     title = (w.window_text() or "").lower()
-                     ctrls = []
-                     for ct in ("Button", "Text", "Hyperlink"):
-                         try: ctrls += list(w.descendants(control_type=ct))
+             try:
+                 while time.time() < end and not scan_done:
+                     try:
+                         kill_wsl_popups("WSL-Guard")
+                         w = _avast_window()
+                         if w is None:
+                             if time.time() - t0 >= 20 and time.time() - last_launch >= 15:
+                                 last_launch = time.time(); _avast_launch()
+                             time.sleep(3); continue
+                         if main_seen is None:
+                             main_seen = time.time(); log_msg("PostInstall-AVAST", "Avast window: " + (w.window_text() or ""))
+                         _bring_avast_front(w)
+                         try: w.set_focus()
                          except Exception: pass
-                     scan = _pick_dl_button(ctrls, ["run smart scan"])
-                     if scan is not None and click_element_robust(scan, "PostInstall-AVAST"):
-                         log_msg("PostInstall-AVAST", "RUN SMART SCAN clicked (UIA)"); scan_done = True; break
-                     b = _pick_dl_button(ctrls, AVAST_BTN_KW)
-                     if b is not None and click_element_robust(b, "PostInstall-AVAST"):
-                         clicks += 1; time.sleep(2); continue
-                     if "setup" not in title and time.time() - main_seen >= 8:
-                         r = w.rectangle()
-                         x, y = int(r.left + 0.568 * r.width()), int(r.top + 0.655 * r.height())
-                         pyautogui.moveTo(x, y, duration=0.4); time.sleep(0.3); pyautogui.click()
-                         log_msg("PostInstall-AVAST", f"RUN SMART SCAN clicked by mouse at ({x},{y})"); scan_done = True
-                 except Exception as e:
-                     log_msg("PostInstall-AVAST", f"loop error: {e}")
-                 time.sleep(3)
+                         title = (w.window_text() or "").lower()
+                         ctrls = []
+                         for ct in ("Button", "Text", "Hyperlink"):
+                             try: ctrls += list(w.descendants(control_type=ct))
+                             except Exception: pass
+                         scan = _pick_dl_button(ctrls, ["run smart scan"])
+                         if scan is not None:
+                             kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
+                             if click_element_robust(scan, "PostInstall-AVAST"):
+                                 log_msg("PostInstall-AVAST", "RUN SMART SCAN clicked (UIA)"); scan_done = True; break
+                         b = _pick_dl_button(ctrls, AVAST_BTN_KW)
+                         if b is not None and click_element_robust(b, "PostInstall-AVAST"):
+                             clicks += 1; time.sleep(2); continue
+                         if "setup" not in title and time.time() - main_seen >= 8:
+                             r = w.rectangle()
+                             x, y = int(r.left + 0.568 * r.width()), int(r.top + 0.655 * r.height())
+                             if _mouse_click_scan_safely(w, x, y):
+                                 log_msg("PostInstall-AVAST", f"RUN SMART SCAN clicked by mouse at ({x},{y})"); scan_done = True
+                     except Exception as e:
+                         log_msg("PostInstall-AVAST", f"loop error: {e}")
+                     time.sleep(3)
+             finally:
+                 _WSL_STOP["stop"] = True
              log_msg("PostInstall-AVAST", f"=== Avast post-install sequence finished (setup clicks={clicks}, scan={scan_done}) ===")
          import threading
          LAND_JOB = re.sub(r"[^0-9]", "", str(_CREDS.get("job_num", "") or ""))

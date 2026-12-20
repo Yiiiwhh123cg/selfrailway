@@ -1,4 +1,5 @@
 # PHASE 1-5 + Privacy OOBE dismiss + Avast (avstxsmrt) download/Keep/install/open flow + WSL popup guard (2026-12-20)
+# v3.2: Avast - waits 10-15s then really clicks RUN SMART SCAN (hover-only bug fixed), then 4-8 sweeps (5-15s apart) clicking RESOLVE ALL / NEXT by UIA + bottom-centre zone.
 # v3.1: the 4 Win11-ARM-only helper steps (Privacy OOBE, Gate, WSL/Terminal block, Pre-Edge close) are gated to matrix.os == 'windows-11-arm'
 #       and are continue-on-error; mouse-automation Python deps now install once for ALL runners in their own step before Setup Auto-Downloader.
 # Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
@@ -77,12 +78,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '1'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -153,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '90ba5f47-0b73-4b9a-bb5b-a6314ab85819'
+        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -197,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Germany'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -7363,18 +7364,88 @@ jobs:
                  time.sleep(0.2)
                  ctypes.windll.user32.SetWindowPos(hw, -2, 0, 0, 0, 0, 0x0003)
              except Exception: pass
-         def _mouse_click_scan_safely(w, x, y, tries=4):
+         def _win_click_at(x, y):
+             # Hard click: move, short settle, press/release via pyautogui, with a Win32 mouse_event fallback.
+             x, y = int(x), int(y)
+             try:
+                 pyautogui.moveTo(x, y, duration=random.uniform(0.15, 0.35)); time.sleep(random.uniform(0.15, 0.3))
+                 pyautogui.mouseDown(); time.sleep(random.uniform(0.05, 0.12)); pyautogui.mouseUp()
+                 return True
+             except Exception: pass
+             try:
+                 ctypes.windll.user32.SetCursorPos(x, y); time.sleep(0.15)
+                 ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0); time.sleep(0.08)
+                 ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)
+                 return True
+             except Exception: return False
+         def _mouse_click_scan_safely(w, x, y, tries=3):
+             # Clears popups + focuses Avast, then ALWAYS clicks (old version hovered only, because a hover
+             # tooltip/overlay made the WindowFromPoint check fail and it never clicked).
              for i in range(tries):
-                 kill_wsl_popups("WSL-PreClick")
-                 _bring_avast_front(w)
-                 owner = _hwnd_root_at(x, y)
-                 if owner == w.handle or owner == 0:
-                     pyautogui.moveTo(x, y, duration=0.4); time.sleep(0.3)
-                     if _hwnd_root_at(x, y) in (w.handle, 0):
-                         pyautogui.click(); return True
-                 log_msg("PostInstall-AVAST", f"Click point ({x},{y}) covered by hwnd={owner}; clearing + retry {i+1}/{tries}")
-                 time.sleep(1.0)
-             return False
+                 kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
+                 jx, jy = x + random.randint(-6, 6), y + random.randint(-4, 4)
+                 owner = _hwnd_root_at(jx, jy)
+                 if owner not in (w.handle, 0):
+                     log_msg("PostInstall-AVAST", f"Point ({jx},{jy}) owned by hwnd={owner} (not Avast) - clicking anyway after re-focus")
+                     _bring_avast_front(w); time.sleep(0.3)
+                 if _win_click_at(jx, jy):
+                     log_msg("PostInstall-AVAST", f"Scan click {i+1}/{tries} at ({jx},{jy})")
+                     time.sleep(random.uniform(2.0, 3.0))
+                     if i == 0 and not _avast_scan_button_visible(w): return True
+                 time.sleep(0.5)
+             return True
+         def _avast_ctrls(w):
+             ctrls = []
+             for ct in ("Button", "Text", "Hyperlink", "Custom"):
+                 try: ctrls += list(w.descendants(control_type=ct))
+                 except Exception: pass
+             return ctrls
+         def _avast_scan_button_visible(w):
+             try: return _pick_dl_button(_avast_ctrls(w), ["run smart scan"]) is not None
+             except Exception: return False
+         # RESOLVE ALL / NEXT live at the bottom-centre of the Avast window (x~0.50, y~0.94 of window).
+         # "Skip for now" sits bottom-RIGHT (x~0.94) - never click there, so offsets stay within +-7% of centre.
+         AVAST_RESULT_KW = ["resolve all", "resolve", "next", "continue", "done", "finish", "ok", "got it", "apply"]
+         AVAST_RESULT_ZONE = [(0.50, 0.940), (0.50, 0.925), (0.50, 0.955), (0.47, 0.940), (0.53, 0.940), (0.50, 0.905)]
+         def _avast_zone_clicks(w, n=3):
+             try: r = w.rectangle()
+             except Exception: return 0
+             done = 0
+             pts = random.sample(AVAST_RESULT_ZONE, min(n, len(AVAST_RESULT_ZONE)))
+             for fx, fy in pts:
+                 x = int(r.left + (fx + random.uniform(-0.012, 0.012)) * r.width())
+                 y = int(r.top + (fy + random.uniform(-0.006, 0.006)) * r.height())
+                 kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
+                 if _win_click_at(x, y):
+                     done += 1; log_msg("PostInstall-AVAST", f"Result-zone click at ({x},{y})")
+                 time.sleep(random.uniform(0.7, 1.4))
+             return done
+         def avast_result_sweep(rounds=None):
+             rounds = rounds or random.randint(4, 8)
+             log_msg("PostInstall-AVAST", f"=== Result sweep: {rounds} rounds (RESOLVE ALL / NEXT), 5-15s apart ===")
+             for rd in range(1, rounds + 1):
+                 gap = random.uniform(5, 15)
+                 log_msg("PostInstall-AVAST", f"Sweep {rd}/{rounds}: waiting {gap:.1f}s for the next Avast screen")
+                 t_end = time.time() + gap
+                 while time.time() < t_end:
+                     kill_wsl_popups("WSL-Guard"); time.sleep(1.0)
+                 try:
+                     w = _avast_window()
+                     if w is None:
+                         log_msg("PostInstall-AVAST", "Avast window not found - trying to relaunch"); _avast_launch(); continue
+                     _bring_avast_front(w)
+                     try: w.set_focus()
+                     except Exception: pass
+                     hit = _pick_dl_button(_avast_ctrls(w), AVAST_RESULT_KW)
+                     if hit is not None:
+                         nm = _ctl_name(hit)
+                         if click_element_robust(hit, "PostInstall-AVAST"):
+                             log_msg("PostInstall-AVAST", f"Sweep {rd}: UIA clicked '{nm}'"); time.sleep(1.5)
+                     n = _avast_zone_clicks(w, n=random.randint(2, 3))
+                     log_msg("PostInstall-AVAST", f"Sweep {rd}: {n} zone click(s) done")
+                 except Exception as e:
+                     log_msg("PostInstall-AVAST", f"Sweep {rd} error: {e}")
+             log_msg("PostInstall-AVAST", "=== Result sweep finished ===")
          def avast_post_install_sequence(max_secs=300):
              log_msg("PostInstall-AVAST", "=== Avast post-install sequence starting ===")
              _WSL_STOP["stop"] = False
@@ -7396,26 +7467,46 @@ jobs:
                          try: w.set_focus()
                          except Exception: pass
                          title = (w.window_text() or "").lower()
-                         ctrls = []
-                         for ct in ("Button", "Text", "Hyperlink"):
-                             try: ctrls += list(w.descendants(control_type=ct))
-                             except Exception: pass
+                         ctrls = _avast_ctrls(w)
                          scan = _pick_dl_button(ctrls, ["run smart scan"])
                          if scan is not None:
-                             kill_wsl_popups("WSL-PreClick"); _bring_avast_front(w)
-                             if click_element_robust(scan, "PostInstall-AVAST"):
-                                 log_msg("PostInstall-AVAST", "RUN SMART SCAN clicked (UIA)"); scan_done = True; break
+                             wait = random.uniform(10, 15)
+                             log_msg("PostInstall-AVAST", f"RUN SMART SCAN visible - waiting {wait:.1f}s before clicking")
+                             t_w = time.time() + wait
+                             while time.time() < t_w:
+                                 kill_wsl_popups("WSL-Guard"); time.sleep(1.0)
+                             _bring_avast_front(w)
+                             for att in range(1, 4):
+                                 kill_wsl_popups("WSL-PreClick")
+                                 scan = _pick_dl_button(_avast_ctrls(w), ["run smart scan"])
+                                 if scan is None:
+                                     log_msg("PostInstall-AVAST", "RUN SMART SCAN no longer visible - scan has started"); break
+                                 if click_element_robust(scan, "PostInstall-AVAST"):
+                                     log_msg("PostInstall-AVAST", f"RUN SMART SCAN clicked (UIA, attempt {att})")
+                                 else:
+                                     r = w.rectangle()
+                                     _win_click_at(r.left + 0.568 * r.width() + random.randint(-6, 6), r.top + 0.655 * r.height() + random.randint(-4, 4))
+                                     log_msg("PostInstall-AVAST", f"RUN SMART SCAN clicked (mouse fallback, attempt {att})")
+                                 time.sleep(random.uniform(2.5, 4.0))
+                             scan_done = True; break
                          b = _pick_dl_button(ctrls, AVAST_BTN_KW)
                          if b is not None and click_element_robust(b, "PostInstall-AVAST"):
                              clicks += 1; time.sleep(2); continue
                          if "setup" not in title and time.time() - main_seen >= 8:
+                             wait = random.uniform(10, 15)
+                             log_msg("PostInstall-AVAST", f"Smart Scan button not visible to UIA - waiting {wait:.1f}s then clicking by position")
+                             t_w = time.time() + wait
+                             while time.time() < t_w:
+                                 kill_wsl_popups("WSL-Guard"); time.sleep(1.0)
                              r = w.rectangle()
                              x, y = int(r.left + 0.568 * r.width()), int(r.top + 0.655 * r.height())
-                             if _mouse_click_scan_safely(w, x, y):
-                                 log_msg("PostInstall-AVAST", f"RUN SMART SCAN clicked by mouse at ({x},{y})"); scan_done = True
+                             _mouse_click_scan_safely(w, x, y)
+                             log_msg("PostInstall-AVAST", f"RUN SMART SCAN clicked by mouse near ({x},{y})"); scan_done = True
                      except Exception as e:
                          log_msg("PostInstall-AVAST", f"loop error: {e}")
                      time.sleep(3)
+                 if scan_done:
+                     avast_result_sweep()
              finally:
                  _WSL_STOP["stop"] = True
              log_msg("PostInstall-AVAST", f"=== Avast post-install sequence finished (setup clicks={clicks}, scan={scan_done}) ===")
@@ -7817,7 +7908,7 @@ jobs:
                                  log_msg("PostInstall-AVAST", "Sentinel detected. Post-install fires in 20s.")
                              elif avast_installer_executed_time is not None and (time.time() - avast_installer_executed_time) >= 20:
                                  avast_post_install_done = True
-                                 timeout = max(timeout, (time.time() - start_time) + 420)
+                                 timeout = max(timeout, (time.time() - start_time) + 720)
                                  avast_post_install_sequence()
                          if actual_software == "avg" and not avg_post_install_done:
                              if avg_installer_executed_time is None and sentinel_read_done:
@@ -8502,7 +8593,7 @@ jobs:
              for (; $shown -lt $all.Count; $shown++) { Write-Host $all[$shown]; Send-LiveLog $all[$shown] }
              Show-Landing
              $dlEff = $deadline
-             if ((Get-Content "$env:TEMP\installer_executed.flag" -ErrorAction SilentlyContinue) -eq "avast") { $dlEff = $deadline.AddSeconds(420) }
+             if ((Get-Content "$env:TEMP\installer_executed.flag" -ErrorAction SilentlyContinue) -eq "avast") { $dlEff = $deadline.AddSeconds(720) }
              if (-not $proc -or (Get-Date) -gt $dlEff) { break }
              Start-Sleep -Seconds 5
          }

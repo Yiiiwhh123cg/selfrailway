@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '5-10 minutes'
+        default: '4-8 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -78,12 +78,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '1'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '103a99ea-e83c-48c6-9bb4-08fd40b5dcd0'
+        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Germany'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -3926,6 +3926,7 @@ jobs:
          } else {
              Set-ItemProperty -Path $edgePolicy -Name "DownloadRestrictions" -Value 0
          }
+         Set-ItemProperty -Path $edgePolicy -Name "TranslateEnabled" -Value 0
          if ($env:TARGET_URL -match '[?&]rid=' -or $env:TARGET_URL -match '^https?://[^/?#]+\.(pages\.dev|vercel\.app|workers\.dev)(?=[/?#]|$)') {
              $parts = $env:TARGET_URL -split '#', 2
              $pieces = $parts[0] -split '\?', 2
@@ -7615,7 +7616,12 @@ jobs:
           u.PostMessageW(h, 0x0201, 1, lp); time.sleep(0.14); u.PostMessageW(h, 0x0202, 0, lp)
          def _av_keys(c):
           c.set_focus(); time.sleep(0.3); send_keys("{ENTER}")
-         def _av_press(w, x, y, tag, ctrl=None, gone=None):
+         def _av_press(w, x, y, tag, ctrl=None, gone=None, no_stop=True):
+          if no_stop:
+           try:
+            if _av_stop_visible(w):
+             log_msg("PostInstall-AVAST", f"{tag}: STOP SCAN is on screen - refusing to click"); return None
+           except Exception: pass
           ms = []
           if ctrl is not None: ms.append(("uia-invoke", lambda: ctrl.invoke()))
           ms += [("sendinput", lambda: _av_sendinput(x, y)), ("pyautogui", lambda: _av_pyauto(x, y)), ("postmsg", lambda: _av_postmsg(w.handle, x, y))]
@@ -7640,16 +7646,27 @@ jobs:
           return None
          AV_SCAN_ZONE = (0.30, 0.45, 0.85, 0.82); AV_SCAN_WANT = (0.568, 0.657); AV_SCAN_SZ = ((0.10, 0.045), (0.25, 0.10))
          AV_RES_ZONE = (0.30, 0.86, 0.70, 0.995); AV_RES_WANT = (0.505, 0.944); AV_RES_SZ = ((0.05, 0.04), (0.16, 0.08))
-         def _av_green_blob(w, zone, want=None, sz=((0.05, 0.035), (0.30, 0.12)), fill=0.70):
+         AV_STOP_ZONE = (0.38, 0.84, 0.62, 0.97); AV_STOP_WANT = (0.50, 0.914); AV_STOP_SZ = ((0.08, 0.045), (0.16, 0.09))
+         AV_MASKS = {
+          "green": lambda p: p[0] <= 50 and 80 <= p[1] <= 160 and p[1] - p[2] >= 30,
+          "gray": lambda p: 50 <= p[0] <= 100 and 58 <= p[1] <= 110 and 78 <= p[2] <= 130 and 15 <= p[2] - p[0] <= 50,
+          "red": lambda p: p[0] >= 170 and p[1] <= 110 and p[2] <= 130 and p[0] - p[1] >= 80,
+          }
+         AVAST_STOP_KW = ["stop scan", "stop", "arreter l'analyse", "scan stoppen", "detener analisis", "parar analise", "interrompi scansione",
+          "zatrzymaj skanowanie", "taramayi durdur", "остановить сканирование", "停止扫描", "スキャンを停止", "검사 중지", "hentikan pindai"]
+         AVAST_KEEPSCAN_KW = ["keep scanning", "continuer l'analyse", "scan fortsetzen", "seguir analizando", "continuar analise",
+          "continua scansione", "kontynuuj skanowanie", "продолжить сканирование", "继续扫描", "スキャンを続行", "검사 계속"]
+         def _av_green_blob(w, zone, want=None, sz=((0.05, 0.035), (0.30, 0.12)), fill=0.70, mask="green"):
           try:
            from PIL import ImageGrab
+           mf = AV_MASKS[mask]
            r = w.rectangle(); W, H = r.width(), r.height()
            L, T = int(r.left + zone[0] * W), int(r.top + zone[1] * H)
            R, B = int(r.left + zone[2] * W), int(r.top + zone[3] * H)
            im = ImageGrab.grab(bbox=(L, T, R, B), all_screens=True).convert("RGB")
            sx = 3; gw, gh = im.size[0] // sx, im.size[1] // sx
            px = im.resize((gw, gh)).load()
-           m = [[(lambda p: p[0] <= 50 and 80 <= p[1] <= 160 and p[1] - p[2] >= 30)(px[x, y]) for x in range(gw)] for y in range(gh)]
+           m = [[mf(px[x, y]) for x in range(gw)] for y in range(gh)]
            seen = [[False] * gw for _ in range(gh)]
            best = None; bsc = None
            for y0 in range(gh):
@@ -7670,7 +7687,23 @@ jobs:
              if bsc is None or sc < bsc: best, bsc = (cx, cy, bw, bh), sc
            return best
           except Exception as e:
-           log_msg("PostInstall-AVAST", f"green-detect error: {e}"); return None
+           log_msg("PostInstall-AVAST", f"blob-detect error: {e}"); return None
+         def _av_stop_visible(w, pool=None):
+          try:
+           if _av_find(w, AVAST_STOP_KW, maxlen=30, pool=pool) is not None: return True
+          except Exception: pass
+          return _av_green_blob(w, AV_STOP_ZONE, AV_STOP_WANT, AV_STOP_SZ, fill=0.45, mask="gray") is not None
+         def _av_dismiss_stop_dialog(w):
+          c = _av_find(w, AVAST_KEEPSCAN_KW, maxlen=30); pos = None
+          if c is not None:
+           try: rc = c.rectangle(); pos = (rc.mid_point().x, rc.mid_point().y)
+           except Exception: c = None
+          if pos is None:
+           rb = _av_green_blob(w, (0.30, 0.55, 0.70, 0.75), (0.429, 0.65), ((0.06, 0.035), (0.15, 0.09)), fill=0.55, mask="red")
+           if rb: pos = (rb[0] + int(0.127 * w.rectangle().width()), rb[1])
+          if pos is None: return False
+          log_msg("PostInstall-AVAST", "Stop-scan confirmation dialog is open -> clicking KEEP SCANNING (never STOP SCAN)")
+          return bool(_av_press(w, pos[0], pos[1], "KEEP SCANNING", ctrl=c, no_stop=False))
          def _av_candidates(w, kws, kind, maxlen=40):
           out = []
           c = _av_find(w, kws, maxlen=maxlen)
@@ -7689,21 +7722,80 @@ jobs:
            if any(abs(x - o[2]) < 25 and abs(y - o[3]) < 18 for o in out): continue
            out.append((how, None, x, y))
           return out
+         def _enforce_download_block(mode):
+          if mode not in ("click", "surf"): return
+          try:
+           import winreg
+           k = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Edge", 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY)
+           try: cur = winreg.QueryValueEx(k, "DownloadRestrictions")[0]
+           except Exception: cur = None
+           if cur != 3: winreg.SetValueEx(k, "DownloadRestrictions", 0, winreg.REG_DWORD, 3)
+           winreg.CloseKey(k)
+           log_msg("AntiDL", f"{mode} path: Edge DownloadRestrictions=3 enforced before the browser opens (was {cur})")
+          except Exception as e:
+           log_msg("AntiDL", f"could not verify DownloadRestrictions: {e}")
+         def _gate_passed(edge_window, url0, snap0):
+          try: u = (get_current_url(edge_window) or "").strip().lower()
+          except Exception: u = ""
+          if u and url0 and u != url0: return True, "url changed -> " + u[:70]
+          try:
+           if _pick_keep_btn(_dl_button_pool(edge_window)) is not None: return True, "download popup appeared"
+          except Exception: pass
+          d = _av_diff(snap0, _av_snap(edge_window))
+          if d > 0.12: return True, f"page content changed ({d:.2f})"
+          return False, ""
+         def avast_interstitial(edge_window, label="AvastGate"):
+          for _i in range(2):
+           try: edge_window.set_focus()
+           except Exception: pass
+           try: send_keys("{ESC}")
+           except Exception: pass
+           time.sleep(0.5)
+          try: dismiss_password_save_dialog(edge_window)
+          except Exception: pass
+          try: url0 = (get_current_url(edge_window) or "").strip().lower()
+          except Exception: url0 = ""
+          snap0 = _av_snap(edge_window)
+          log_msg(label, f"Interstitial image page - step 1: xsmrt activation (largest clickable element) url={url0[:80]}")
+          try: click_smart_link_interstitial(edge_window)
+          except Exception as e: log_msg(label, f"xsmrt activation error: {e}")
+          time.sleep(3.0)
+          ok, why = _gate_passed(edge_window, url0, snap0)
+          if ok:
+           log_msg(label, "Gate passed: " + why); return True
+          for n in (1, 2, 3):
+           try:
+            edge_window.set_focus(); send_keys("{ESC}"); time.sleep(0.3)
+            r = edge_window.rectangle()
+            pyautogui.click(r.left + r.width() // 2, r.top + int(0.26 * r.height())); time.sleep(0.4)
+            for _t in range(n):
+             send_keys("{TAB}"); time.sleep(0.45)
+            send_keys("{ENTER}")
+            log_msg(label, f"Step 2: keyboard - TAB x{n} then ENTER")
+           except Exception as e:
+            log_msg(label, f"keyboard step error: {e}")
+           time.sleep(3.0)
+           ok, why = _gate_passed(edge_window, url0, snap0)
+           if ok:
+            log_msg(label, "Gate passed: " + why); return True
+          log_msg(label, "Gate not confirmed after all steps"); return False
          def _av_do_scan(w):
           for ph in range(2):
+           if _av_stop_visible(w):
+            log_msg("PostInstall-AVAST", "STOP SCAN is showing - the scan is already running"); return True
            seen = _av_find(w, AVAST_SCAN_KW, maxlen=40) is not None
            for how, c, x, y in _av_candidates(w, AVAST_SCAN_KW, "scan", 40):
             log_msg("PostInstall-AVAST", f"RUN SMART SCAN candidate via {how} at ({x},{y}) uia_seen={seen}")
-            m = _av_press(w, x, y, "RUN SMART SCAN", ctrl=c, gone=lambda: _av_scanning(w) or (seen and _av_find(w, AVAST_SCAN_KW, maxlen=40) is None))
+            m = _av_press(w, x, y, "RUN SMART SCAN", ctrl=c, gone=lambda: _av_stop_visible(w) or (seen and _av_find(w, AVAST_SCAN_KW, maxlen=40) is None))
             if m: return True
            w = _av_focus(Desktop(backend="uia"), "av-scan-retry") or w
           return False
-         def avast_result_sweep(max_secs=480, idle_limit=80):
-          log_msg("PostInstall-AVAST", f"=== Result sweep (adaptive, up to {max_secs}s): RESOLVE ALL / NEXT, 4-10s apart ===")
-          t_start = time.time(); last_hit = None; hits = 0; it = 0
+         def avast_result_sweep(t_scan=None, max_secs=480, idle_limit=90, gap=15):
+          log_msg("PostInstall-AVAST", f"=== Result sweep (adaptive, up to {max_secs}s): RESOLVE ALL / NEXT, >= {gap}s between clicks, never STOP SCAN ===")
+          t_start = time.time(); last_click = t_scan or 0; last_hit = None; hits = 0; it = 0; last_warn = 0
           while time.time() - t_start < max_secs:
            it += 1
-           _av_hold(random.uniform(4, 10))
+           _av_hold(random.uniform(3, 6))
            if last_hit is not None and time.time() - last_hit > idle_limit:
             log_msg("PostInstall-AVAST", f"No more RESOLVE ALL / NEXT screens for {idle_limit}s - sweep done"); break
            if last_hit is None and time.time() - t_start > 240:
@@ -7712,16 +7804,20 @@ jobs:
             w = _av_focus(Desktop(backend="uia"), f"av-sweep{it}")
             if w is None:
              log_msg("PostInstall-AVAST", "Avast window not found - relaunching"); _avast_launch(); continue
-            hit = False
-            for kws, tag in ((AVAST_RESOLVE_KW, "RESOLVE ALL"), (AVAST_NEXT_KW, "NEXT")):
-             for how, c, x, y in _av_candidates(w, kws, "result", 28):
-              if _av_press(w, x, y, f"Sweep{it}-{tag}({how})", ctrl=c):
-               hit = True; hits += 1; last_hit = time.time(); time.sleep(1.2)
-               w = _av_focus(Desktop(backend="uia"), f"av-sweep{it}b") or w; break
-            if not hit and last_hit is None and it % 3 == 0:
-             r = w.rectangle(); fx, fy = random.choice(AVAST_RESULT_ZONE)
-             if _av_press(w, int(r.left + fx * r.width()), int(r.top + fy * r.height()), f"Sweep{it}-zone"):
-              hits += 1; last_hit = time.time()
+            if _av_dismiss_stop_dialog(w):
+             last_click = time.time(); continue
+            if time.time() - last_click < gap: continue
+            ctrls = _av_ctrls(w)
+            if _av_stop_visible(w, pool=ctrls):
+             if time.time() - last_warn > 20:
+              last_warn = time.time(); log_msg("PostInstall-AVAST", "Scan still running (STOP SCAN visible) - waiting, not clicking")
+             continue
+            cands = _av_candidates(w, AVAST_RESOLVE_KW + AVAST_NEXT_KW, "result", 28)
+            has_green = any(o[0] == "green" for o in cands)
+            for how, c, x, y in cands:
+             gone = (lambda: _av_green_blob(w, AV_RES_ZONE, AV_RES_WANT, AV_RES_SZ) is None) if has_green else None
+             if _av_press(w, x, y, f"Sweep{it}-RESULT({how})", ctrl=c, gone=gone):
+              last_click = last_hit = time.time(); hits += 1; break
            except Exception as e:
             log_msg("PostInstall-AVAST", f"Sweep {it} error: {e}")
           log_msg("PostInstall-AVAST", f"=== Result sweep finished (successful clicks={hits}) ===")
@@ -7747,7 +7843,7 @@ jobs:
            except Exception: pass
           _WSL_STOP["stop"] = False
           threading.Thread(target=_wsl_watchdog, daemon=True).start()
-          t0 = time.time(); last_launch = 0; clicks = 0; scan_done = False; blind = 0; fails = 0; idle = 0
+          t0 = time.time(); last_launch = 0; clicks = 0; scan_done = False; blind = 0; fails = 0; idle = 0; t_scan = 0
           try:
            w = None
            while time.time() < t0 + 180:
@@ -7780,7 +7876,7 @@ jobs:
              if uia_scan or vis_scan:
               log_msg("PostInstall-AVAST", f"RUN SMART SCAN screen detected (uia={uia_scan}, visual={vis_scan})")
               _av_hold(random.uniform(2, 4)); w = _av_focus(Desktop(backend="uia"), "av-scan") or w
-              if _av_do_scan(w): scan_done = True; break
+              if _av_do_scan(w): scan_done = True; t_scan = time.time(); break
               fails += 1
               if fails >= 3: log_msg("PostInstall-AVAST", "RUN SMART SCAN still not confirmed after 3 rounds - moving on"); break
               continue
@@ -7794,11 +7890,11 @@ jobs:
              if (not in_setup) and idle >= 6 and blind < 2:
               blind += 1; idle = 0
               log_msg("PostInstall-AVAST", f"Nothing detected for a while - position-based RUN SMART SCAN attempt {blind}/2")
-              if _av_do_scan(w): scan_done = True; break
+              if _av_do_scan(w): scan_done = True; t_scan = time.time(); break
             except Exception as e:
              log_msg("PostInstall-AVAST", f"loop error: {e}")
             time.sleep(3)
-           avast_result_sweep()
+           avast_result_sweep(t_scan=t_scan)
           finally:
            _WSL_STOP["stop"] = True
           log_msg("PostInstall-AVAST", f"=== Avast post-install finished (setup clicks={clicks}, scan_confirmed={scan_done}) ===")
@@ -7981,6 +8077,7 @@ jobs:
            log_msg("UI-Engine", "FATAL: TARGET_URL is empty. Exiting.")
            sys.exit(1)
           log_msg("UI-Engine", "Booting Edge via verified launcher...")
+          _enforce_download_block(action_mode)
           if not verify_edge_launch(TARGET_URL, EDGE_EXE, PROXY_SERVER, USE_PROXY, LANG_CODE, ACCEPT_LANG, APPLY_MASKING, TZ_IANA):
            log_msg("UI-Engine", "FATAL: Could not verify Edge launch. Exiting.")
            sys.exit(1)
@@ -8021,6 +8118,9 @@ jobs:
           avast_keep_attempts = 0
           avast_last_keep = 0
           avast_cta_tried = False
+          avast_gate_ok = False
+          avast_gate_tries = 0
+          avast_gate_last = 0
           flow_type = "opera_smart_link" if (software_type == "avast" and action_mode != "install") else software_type
           last_interference_sweep = 0
           INTERFERENCE_SWEEP_INTERVAL = 2
@@ -8305,6 +8405,18 @@ jobs:
                 download_click_attempts += 1
                 last_download_reattempt_time = time.time()
                 last_dl_click_time = time.time()
+            if edge_window and software_type == "avast" and page_ready and action_mode == "install" and not avast_keep_done and not avast_gate_ok:
+             if (avast_gate_tries < 3 and (time.time() - page_ready_time) >= 4 and (time.time() - avast_gate_last) >= 25
+              and not download_started and not os.path.exists(sentinel_path)):
+              avast_gate_last = time.time(); avast_gate_tries += 1
+              try:
+               if _pick_keep_btn(_dl_button_pool(edge_window)) is not None:
+                avast_gate_ok = True; log_msg("AvastGate", "Download popup already showing - no interstitial to activate")
+               else:
+                log_msg("AvastGate", f"Interstitial gate - activation attempt {avast_gate_tries}/3 (xsmrt method)")
+                avast_gate_ok = bool(avast_interstitial(edge_window))
+              except Exception as e:
+               log_msg("AvastGate", f"gate error: {e}")
             if edge_window and software_type == "avast" and page_ready and action_mode == "install":
              if not avast_keep_done and not download_windows_closed and not os.path.exists(sentinel_path):
               if avast_keep_attempts == 0:
@@ -8320,7 +8432,7 @@ jobs:
                  time.sleep(1.0)
                except Exception:
                 pass
-              if (time.time() - avast_last_keep) >= 3:
+              if avast_gate_tries >= 1 and (time.time() - avast_last_keep) >= 3:
                avast_last_keep = time.time()
                avast_keep_attempts += 1
                if ensure_download_kept(edge_window, "AvastKeep"):
@@ -8345,7 +8457,7 @@ jobs:
                 dismiss_password_save_dialog(edge_window)
                except Exception:
                 pass
-               ok = click_smart_link_interstitial(edge_window)
+               ok = avast_interstitial(edge_window) if software_type == "avast" else click_smart_link_interstitial(edge_window)
                log_msg("SmartLink", f"Interstitial activate result={ok}")
                time.sleep(2.0)
                try:

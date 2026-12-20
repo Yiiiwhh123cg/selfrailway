@@ -977,18 +977,18 @@ jobs:
           CHUNK_SIZE: ${{ needs.prepare_matrix.outputs.chunk_size }}
           CHUNK_COUNT: ${{ needs.prepare_matrix.outputs.chunk_count }}
         run: |
-                  echo " PROXY POOL PLAN (single job, one step pair per chunk)"
-                  echo "Tasks (devices total)      : $TASKS_TOTAL"
-         echo "Extra buffer               : ${EXTRA_PCT}%"
-         echo "Total proxies planned      : $POOL_TOTAL"
-         echo "Step group 1 (Chunk 000)   : initial $INITIAL_TARGET proxies (user-selected %) -> devices start ONLY after this job finishes"
-         echo "Step group 2 (Chunk 001+)  : $CHUNK_COUNT continuous chunk(s) of up to $CHUNK_SIZE, uploaded one by one while devices run"
-         {
-           echo "## Proxy Pool Plan"
-           echo "- Tasks: **$TASKS_TOTAL** | Extra buffer: **${EXTRA_PCT}%** | Planned pool: **$POOL_TOTAL**"
-           echo "- Chunk 000 (initial, before devices): **$INITIAL_TARGET** (user %)"
-           echo "- Continuous feed: **$CHUNK_COUNT** chunk(s) of up to **$CHUNK_SIZE** (steps Chunk 001 ... Chunk $(printf '%03d' $CHUNK_COUNT))"
-         } >> "$GITHUB_STEP_SUMMARY"
+          echo " PROXY POOL PLAN (single job, one step pair per chunk)"
+          echo "Tasks (devices total)      : $TASKS_TOTAL"
+          echo "Extra buffer               : ${EXTRA_PCT}%"
+          echo "Total proxies planned      : $POOL_TOTAL"
+          echo "Step group 1 (Chunk 000)   : initial $INITIAL_TARGET proxies (user-selected %) -> devices start ONLY after this job finishes"
+          echo "Step group 2 (Chunk 001+)  : $CHUNK_COUNT continuous chunk(s) of up to $CHUNK_SIZE, uploaded one by one while devices run"
+          {
+            echo "## Proxy Pool Plan"
+            echo "- Tasks: **$TASKS_TOTAL** | Extra buffer: **${EXTRA_PCT}%** | Planned pool: **$POOL_TOTAL**"
+            echo "- Chunk 000 (initial, before devices): **$INITIAL_TARGET** (user %)"
+            echo "- Continuous feed: **$CHUNK_COUNT** chunk(s) of up to **$CHUNK_SIZE** (steps Chunk 001 ... Chunk $(printf '%03d' $CHUNK_COUNT))"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: "Install Pool Generator Scripts"
         run: |
          python3 -m pip install --quiet "requests[socks]" urllib3 || true
@@ -1546,45 +1546,47 @@ jobs:
              say(f"::error title=Proxy Pool {TAG}::Zero proxies generated for this chunk.")
              sys.exit(1)
          GEN_PY_EOF
-         cat > report_pool.py <<'REPORT_PY_EOF'
+         cat > /tmp/report_pool_src.py << 'RPEOF'
 import os, json, glob
 from collections import Counter
 def geti(k, d=0):
     try: return int(os.environ.get(k, str(d)))
     except: return d
-POOL_TOTAL=geti("POOL_TOTAL"); TASKS_TOTAL=geti("TASKS_TOTAL"); INITIAL=geti("INITIAL_TARGET"); EXTRA_PCT=geti("EXTRA_PCT"); CHUNKS=geti("CHUNK_COUNT")+1
+POOL_TOTAL=geti('POOL_TOTAL'); TASKS_TOTAL=geti('TASKS_TOTAL'); INITIAL=geti('INITIAL_TARGET'); EXTRA_PCT=geti('EXTRA_PCT'); CHUNKS=geti('CHUNK_COUNT')+1
 chunks,proxies=[],[]
-for fp in sorted(glob.glob("**/proxy_chunk_*.json", recursive=True)):
+for fp in sorted(glob.glob('**/proxy_chunk_*.json', recursive=True)):
     try:
-        with open(fp,"r",encoding="utf-8") as fh: d=json.load(fh)
-        chunks.append(d); proxies.extend(d.get("proxies",[]))
-    except Exception as e: print(f"[Report] {fp}: {e}")
-seqs={p["seq"] for p in proxies}
+        with open(fp,'r',encoding='utf-8') as fh: d=json.load(fh)
+        chunks.append(d); proxies.extend(d.get('proxies',[]))
+    except Exception as e: print('[Report]', fp, e)
+seqs={p['seq'] for p in proxies}
 missing=[s for s in range(1,POOL_TOTAL+1) if s not in seqs]
 total=len(proxies); pct=(total/POOL_TOTAL*100.0) if POOL_TOTAL else 0.0
-countries=Counter(p.get("country_code","?") for p in proxies)
-sources=Counter(p.get("source","?") for p in proxies)
-lines=[f"# Proxy Pool Final\n","| Metric | Value |\n|---|---|",
-f"| Tasks | {TASKS_TOTAL} |",f"| Extra | {EXTRA_PCT}% |",f"| Planned | {POOL_TOTAL} |",
-f"| Initial | {INITIAL} |",f"| Chunks | {CHUNKS}/{len(chunks)} |",
-f"| **Generated** | **{total}/{POOL_TOTAL} ({pct:.1f}%)** |",
-f"| Covered | {min(total,TASKS_TOTAL)}/{TASKS_TOTAL} |",f"| Countries | {dict(countries)} |",
-f"| Providers | {dict(sources)} |",f"| Missing | {missing[:20] if missing else 'none'} |",""]
-print("\n".join(lines))
-summary=os.environ.get("GITHUB_STEP_SUMMARY")
+countries=Counter(p.get('country_code','?') for p in proxies)
+sources=Counter(p.get('source','?') for p in proxies)
+lines=['# Proxy Pool Final','| Metric | Value |','|---|---|',
+f'| Tasks | {TASKS_TOTAL} |',f'| Extra | {EXTRA_PCT}% |',f'| Planned | {POOL_TOTAL} |',
+f'| Initial | {INITIAL} |',f'| Chunks | {CHUNKS}/{len(chunks)} |',
+f'| **Generated** | **{total}/{POOL_TOTAL} ({pct:.1f}%)** |',
+f'| Covered | {min(total,TASKS_TOTAL)}/{TASKS_TOTAL} |',f'| Countries | {dict(countries)} |',
+f'| Providers | {dict(sources)} |',f'| Missing | {missing[:20] if missing else "none"} |']
+print('\n'.join(lines))
+summary=os.environ.get('GITHUB_STEP_SUMMARY')
 if summary:
-    with open(summary,"a",encoding="utf-8") as fh: fh.write("\n".join(lines)+"\n")
-if missing: print(f"::warning title=Proxy Pool::{len(missing)} missing")
-print(f"::notice title=Proxy Pool::{total}/{POOL_TOTAL} ({pct:.1f}%)")
-REPORT_PY_EOF
+    open(summary,'a',encoding='utf-8').write('\n'.join(lines)+'\n')
+if missing: print(f'::warning title=Proxy Pool::{len(missing)} missing')
+print(f'::notice title=Proxy Pool::{total}/{POOL_TOTAL} ({pct:.1f}%)')
+RPEOF
+         cp /tmp/report_pool_src.py report_pool.py
          python3 -m py_compile gen_chunk.py report_pool.py
-               - name: "Upload pool generator scripts (for reuse by Proxy Feed)"
+         echo "Generator scripts installed OK."
+      - name: "Upload pool generator scripts (for reuse by Proxy Feed)"
         uses: actions/upload-artifact@v4
         with:
           name: pool-scripts
           path: |
-           gen_chunk.py
-           report_pool.py
+            gen_chunk.py
+            report_pool.py
           retention-days: 1
       - name: "Chunk 000 - Generate (initial %)"
         if: ${{ needs.prepare_matrix.outputs.pool_active == 'true' && fromJSON(needs.prepare_matrix.outputs.initial_target) > 0 }}

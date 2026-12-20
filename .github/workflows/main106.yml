@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '4-8 minutes'
+        default: '5-10 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
+        default: '103a99ea-e83c-48c6-9bb4-08fd40b5dcd0'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Germany'
+        default: 'Italy'
       proxy_type:
         description: 'Proxy Type'
         required: true

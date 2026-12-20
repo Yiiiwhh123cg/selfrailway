@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '5-10 minutes'
+        default: '4-8 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '103a99ea-e83c-48c6-9bb4-08fd40b5dcd0'
+        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Germany'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -7743,7 +7743,7 @@ jobs:
           "купить", "购买", "購入", "구매", "mac", "android", "ios", "iphone", "ipad", "mobile", "extension", "business", "vpn", "cleanup", "browser"]
          AVAST_CLICKHERE_KW = ["click here", "cliquez ici", "hier klicken", "klicken sie hier", "haz clic aqui", "haga clic aqui", "clique aqui", "clicca qui", "klik hier",
           "kliknij tutaj", "buraya tiklayin", "klik di sini", "bam vao day", "нажмите здесь", "натисніть тут", "点击此处", "点此", "ここをクリック", "여기를 클릭", "انقر هنا"]
-         _AVW = {"miss": 0, "dl": 0, "dl_t": 0, "ck": 0}
+         _AVW = {"site_t": 0, "ready": 0, "ck": False, "ck_tries": 0, "dl": 0, "dl_t": 0}
          def _web_ctrls(w):
           out = []
           for ct in ("Button", "Hyperlink", "Custom"):
@@ -7779,50 +7779,122 @@ jobs:
           except Exception: return False
          def _web_center(c):
           rc = c.rectangle(); return rc.mid_point().x, rc.mid_point().y
-         def avast_web_step(edge_window, mode):
-          try: edge_window.set_focus()
+         def _focused_info():
+          try:
+           from pywinauto.uia_defines import IUIA
+           el = IUIA().iuia.GetFocusedElement()
+           rc = el.CurrentBoundingRectangle
+           return (el.CurrentName or "", int(el.CurrentControlType), (rc.left, rc.top, rc.right, rc.bottom))
+          except Exception: return None
+         def _avast_page_loaded(w, max_wait=40):
+          try: wait_for_page_ready(w, min_wait=3, max_wait=max_wait, stable_needed=3)
           except Exception: pass
-          pool = _web_ctrls(edge_window)
-          c = _web_find(edge_window, AVAST_COOKIE_OK, AVAST_COOKIE_NEG, 30, pool)
-          if c is not None:
+          last = None; stable = 0; t_end = time.time() + 20
+          while time.time() < t_end:
+           s = _av_snap(w)
+           stable = stable + 1 if (last is not None and _av_diff(last, s) < 0.02) else 0
+           last = s
+           if stable >= 2: return True
+           time.sleep(2)
+          return False
+         def _cookie_banner_present(w, pool=None):
+          if _web_find(w, AVAST_COOKIE_OK, AVAST_COOKIE_NEG, 30, pool if pool is not None else _web_ctrls(w)) is not None: return True
+          return _web_dim(w) and _av_green_blob(w, AV_WEB_ZONE, None, AV_WEB_SZ, fill=0.65, mask="blue") is not None
+         def _tab_press(w, kws, neg, tag, max_tabs=8):
+          fk = [_fold(k) for k in kws]; fn = [_fold(k) for k in neg]
+          try: _av_activate(w)
+          except Exception: pass
+          time.sleep(0.4)
+          r = w.rectangle()
+          pyautogui.click(r.left + r.width() // 2, r.top + int(0.42 * r.height()))
+          log_msg("AvastWeb", f"{tag}: clicked the page (centre, slightly high) to focus it - now TAB")
+          time.sleep(0.8)
+          seen = []
+          for i in range(1, max_tabs + 1):
+           send_keys("{TAB}"); time.sleep(0.55)
+           fi = _focused_info()
+           if fi is None:
+            log_msg("AvastWeb", f"{tag}: TAB {i}: focused element unreadable"); return False
+           raw, ct, rc = fi; nm = _fold(raw); seen.append(f"{raw[:22]}/{ct}")
+           inpage = rc[1] > r.top + 0.10 * r.height() and rc[3] > rc[1]
+           hit = inpage and nm and len(nm) <= 40 and not any(_kw_hit(nm, k) for k in fn) and any(nm == k or _kw_hit(nm, k) for k in fk)
+           log_msg("AvastWeb", f"{tag}: TAB {i}: focus='{raw[:30]}' type={ct} in_page={inpage} match={bool(hit)}")
+           if hit:
+            time.sleep(0.4); send_keys("{ENTER}")
+            log_msg("AvastWeb", f"{tag}: focused '{raw[:30]}' after {i} TAB(s) -> ENTER pressed"); return True
+          log_msg("AvastWeb", f"{tag}: target not focused within {max_tabs} TABs (saw: {' | '.join(seen)})"); return False
+         def _adfx_click(w, kws, neg, tag):
+          try: w.set_focus()
+          except Exception: pass
+          for ct in ("Button", "Hyperlink", "Text", "Pane", "Custom"):
+           try: els = list(w.descendants(control_type=ct))
+           except Exception: continue
+           el = _web_find(w, kws, neg, 40, els)
+           if el is not None:
+            log_msg("AvastWeb", f"{tag}: backup (adfx method) matched '{(el.element_info.name or '')[:30]}' ({ct})")
+            if click_element_robust(el, tag + "-adfx"): return True
+          return False
+         def _web_backup(w, kws, neg, tag, outline=False):
+          if _adfx_click(w, kws, neg, tag): return True
+          el = _web_find(w, kws, neg, 40)
+          if el is not None:
            try:
-            x, y = _web_center(c)
-            log_msg("AvastWeb", f"Cookie banner - accepting via '{(c.element_info.name or '')[:30]}'")
-            if _av_press(edge_window, x, y, "Cookies-OK", ctrl=c, no_stop=False):
-             _AVW["ck"] += 1; time.sleep(1.5); return "cookie"
-           except Exception as e: log_msg("AvastWeb", f"cookie click error: {e}")
-           return None
-          dim = _web_dim(edge_window)
-          if dim:
-           b = _av_green_blob(edge_window, AV_WEB_ZONE, None, AV_WEB_SZ, fill=0.65, mask="blue")
-           if b:
-            log_msg("AvastWeb", f"Dimmed page with a blue pill at ({b[0]},{b[1]}) - treating it as the cookie OK button")
-            if _av_press(edge_window, b[0], b[1], "Cookies-OK(visual)", no_stop=False):
-             _AVW["ck"] += 1; time.sleep(1.5); return "cookie"
-           return None
-          if mode != "install": return None
-          if _AVW["dl"] < 4 and time.time() - _AVW["dl_t"] >= 20:
-           d = _web_find(edge_window, AVAST_FREE_DL_KW, AVAST_DL_NEG, 40, pool)
-           pos = None; how = "uia"
-           if d is not None:
-            try: pos = _web_center(d)
-            except Exception: d = None
-           if pos is None and _AVW["miss"] >= 2:
-            b = _av_green_blob(edge_window, AV_WEB_ZONE, None, AV_WEB_SZ, fill=0.65, mask="blue")
-            if b: pos = (b[0], b[1]); how = "visual"
-           if pos is None:
-            _AVW["miss"] += 1; return None
-           url0 = ""
-           try: url0 = (get_current_url(edge_window) or "").lower()
+            x, y = _web_center(el)
+            if _av_press(w, x, y, tag + "-cascade", ctrl=el, no_stop=False): return True
            except Exception: pass
-           def gone():
-            if _pick_keep_btn(_dl_button_pool(edge_window)) is not None: return True
-            try: return (get_current_url(edge_window) or "").lower() != url0
-            except Exception: return False
-           _AVW["dl"] += 1; _AVW["dl_t"] = time.time(); _AVW["miss"] = 0
-           log_msg("AvastWeb", f"Free download button ({how}) at {pos} - click {_AVW['dl']}/4")
-           if _av_press(edge_window, pos[0], pos[1], f"FreeDownload({how})", ctrl=d, gone=gone, no_stop=False): return "download"
-          return None
+          b = _av_green_blob(w, AV_WEB_ZONE, None, AV_WEB_SZ, fill=(0.08 if outline else 0.65), mask="blue")
+          if b:
+           log_msg("AvastWeb", f"{tag}: backup visual blue button at ({b[0]},{b[1]})")
+           return bool(_av_press(w, b[0], b[1], tag + "-visual", no_stop=False))
+          return False
+         def avast_web_step(edge_window, mode):
+          if not _on_avast_site(edge_window): return None
+          st = _AVW; now = time.time()
+          if not st["site_t"]:
+           st["site_t"] = now; log_msg("AvastWeb", "avast.com reached - letting the page finish loading")
+          if not st["ready"]:
+           if now - st["site_t"] < 12: return None
+           _avast_page_loaded(edge_window, 40)
+           log_msg("AvastWeb", "Page loaded - waiting 10s before touching it"); time.sleep(10)
+           st["ready"] = time.time()
+          if not st["ck"]:
+           try: edge_window.set_focus()
+           except Exception: pass
+           pool = _web_ctrls(edge_window)
+           if not _cookie_banner_present(edge_window, pool):
+            log_msg("AvastWeb", "No cookie banner on the page"); st["ck"] = True
+            if mode != "install": return "cookie"
+           else:
+            st["ck_tries"] += 1
+            log_msg("AvastWeb", f"Cookie banner detected - attempt {st['ck_tries']}/3 (TAB + ENTER first)")
+            ok = _tab_press(edge_window, AVAST_COOKIE_OK, AVAST_COOKIE_NEG, "Cookies", 8)
+            if not ok:
+             log_msg("AvastWeb", "Cookies: TAB method failed - backup click methods")
+             ok = _web_backup(edge_window, AVAST_COOKIE_OK, AVAST_COOKIE_NEG, "Cookies")
+            time.sleep(5)
+            if not _cookie_banner_present(edge_window):
+             log_msg("AvastWeb", "Cookie banner is gone"); st["ck"] = True; return "cookie"
+            log_msg("AvastWeb", "Cookie banner still showing")
+            if st["ck_tries"] >= 3: st["ck"] = True; log_msg("AvastWeb", "Giving up on the cookie banner")
+            return None
+          if mode != "install": return "cookie"
+          if st["dl"] >= 3 or time.time() - st["dl_t"] < 25: return None
+          st["dl"] += 1; st["dl_t"] = time.time()
+          log_msg("AvastWeb", f"Free download - attempt {st['dl']}/3 (TAB + ENTER first)")
+          try: url0 = (get_current_url(edge_window) or "").lower()
+          except Exception: url0 = ""
+          ok = _tab_press(edge_window, AVAST_FREE_DL_KW, AVAST_DL_NEG, "FreeDownload", 8)
+          if not ok:
+           log_msg("AvastWeb", "FreeDownload: TAB method failed - backup click methods")
+           ok = _web_backup(edge_window, AVAST_FREE_DL_KW, AVAST_DL_NEG, "FreeDownload", outline=True)
+          if not ok: return None
+          for _i in range(8):
+           time.sleep(1.0)
+           try:
+            if _pick_keep_btn(_dl_button_pool(edge_window)) is not None: log_msg("AvastWeb", "Download popup appeared"); break
+            if (get_current_url(edge_window) or "").lower() != url0 or _web_dim(edge_window): log_msg("AvastWeb", "Page reacted to the download click"); break
+           except Exception: pass
+          return "download"
          def avast_click_here(edge_window):
           c = _web_find(edge_window, AVAST_CLICKHERE_KW, [], 30)
           if c is None: return False
@@ -8573,7 +8645,7 @@ jobs:
                time.sleep(1)
                continue
               elif (action_mode == "click" and software_type == "avast" and not avast_click_cookies_done
-               and (time.time() - smart_link_interstitial_time) < 30):
+               and (time.time() - smart_link_interstitial_time) < 120):
                if (time.time() - avast_web_last) >= 3:
                 avast_web_last = time.time()
                 try:

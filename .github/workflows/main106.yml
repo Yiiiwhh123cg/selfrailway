@@ -78,7 +78,7 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '10'
       num_clicks:
         description: 'Clicks'
         required: true
@@ -149,12 +149,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'ee149219-8c76-4f3f-ae38-27d84dbe90cb'
+        default: '8a353e0e-7749-4bb9-86ab-968efddb1087'
       proxy_country:
         description: 'Country Geotargeting'
         required: true

@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '4-8 minutes'
+        default: '5-10 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -78,12 +78,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '0'
+        default: '5'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '10'
+        default: '100'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -149,12 +149,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: false
+        default: true
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '7e9e3aef-b041-4643-8b64-f6a4901c7efc'
+        default: '497eba7a-ae6a-48da-bf1a-0c5e514a32fd'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -176,7 +176,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'France'
+        default: 'Italy'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Canada'
       proxy_type:
         description: 'Proxy Type'
         required: true

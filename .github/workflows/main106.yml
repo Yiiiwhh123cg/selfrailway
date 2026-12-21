@@ -15,7 +15,7 @@ on:
           - 'windows-2025'
           - 'windows-2022'
           - 'windows-11-arm'
-        default: 'windows-2025'
+        default: 'windows-11-arm'
       getscreen_email:
         description: 'Getscreen.me Account Email'
         required: true
@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '5-10 minutes'
+        default: '4-8 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -78,12 +78,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '10'
+        default: '1'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '0'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '8a353e0e-7749-4bb9-86ab-968efddb1087'
+        default: 'e6efe68f-9146-40ac-beb8-35ffdc582b81'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Germany'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -8506,7 +8506,7 @@ jobs:
                edge_window.set_focus()
               except Exception:
                pass
-              ready = wait_for_page_ready(edge_window, min_wait=3, max_wait=25, stable_needed=2)
+              ready = wait_for_page_ready(edge_window, min_wait=6, max_wait=30, stable_needed=3)
               page_ready = True
               page_ready_time = time.time()
               log_msg("PageReady", f"Gate passed ready={ready} at t={elapsed_boot:.1f}s type={software_type}")
@@ -8527,10 +8527,16 @@ jobs:
                 pass
                if activate_adfx_continue_with_retries(edge_window, max_attempts=6):
                 adfx_continue_clicked = True
+                log_msg("Adfx", "Continue to your file succeeded (left gate / unlocked) - confirming destination page has loaded...")
+                try:
+                 edge_window.set_focus()
+                except Exception:
+                 pass
+                _adfx_ready = wait_for_page_ready(edge_window, min_wait=6, max_wait=28, stable_needed=3)
+                log_msg("Adfx", f"Destination page ready={_adfx_ready} - resuming automation")
                 smart_link_interstitial_done = True
                 smart_link_interstitial_time = time.time()
                 proxy_auth_time = time.time()
-                log_msg("Adfx", "Continue to your file succeeded (left gate / unlocked)")
                else:
                 log_msg("Adfx", "Continue flow incomplete — will retry on next loop")
                 time.sleep(2)
@@ -8544,6 +8550,13 @@ jobs:
                 pass
                if click_adfx_interstitial_download(edge_window):
                 adfx_interstitial_dl_clicked = True
+                log_msg("Adfx", "Interstitial download CTA activated - confirming destination page has loaded...")
+                try:
+                 edge_window.set_focus()
+                except Exception:
+                 pass
+                _adfx_ready2 = wait_for_page_ready(edge_window, min_wait=6, max_wait=28, stable_needed=3)
+                log_msg("Adfx", f"Destination page ready={_adfx_ready2} - resuming automation")
                 download_clicked = True
                 download_click_attempts = 1
                 last_dl_click_time = time.time()
@@ -8552,7 +8565,6 @@ jobs:
                 keep_mouse_last_try = 0
                 smart_link_interstitial_done = True
                 smart_link_interstitial_time = time.time()
-                log_msg("Adfx", "Interstitial download CTA activated")
                else:
                 log_msg("Adfx", "Interstitial download click failed — retry")
                 time.sleep(2)
@@ -8574,8 +8586,7 @@ jobs:
                 adfx_secondary_dl_attempted = True
                 log_msg("Adfx", "Extension install CTA handled on secondary page")
                else:
-                wait_for_page_ready(edge_window, min_wait=2, max_wait=12, stable_needed=2)
-                time.sleep(5)
+                wait_for_page_ready(edge_window, min_wait=6, max_wait=28, stable_needed=3)
                 robust_click_download_button(edge_window, software_type)
                 adfx_secondary_dl_attempted = True
                 download_click_attempts += 1
@@ -8654,8 +8665,9 @@ jobs:
                except Exception:
                 pass
                ok = avast_interstitial(edge_window) if software_type == "avast" else click_smart_link_interstitial(edge_window)
-               log_msg("SmartLink", f"Interstitial activate result={ok}")
-               time.sleep(2.0)
+               log_msg("SmartLink", f"Interstitial activate result={ok}. Confirming destination page fully loads before continuing...")
+               _sl_ready = wait_for_page_ready(edge_window, min_wait=6, max_wait=28, stable_needed=3)
+               log_msg("SmartLink", f"Destination page ready={_sl_ready}")
                try:
                 cur = (get_current_url(edge_window) or "").lower()
                except Exception:

@@ -36,7 +36,7 @@ on:
           - '8'
           - '9'
           - '10'
-        default: '1'
+        default: '5'
       delay_between_clicks:
         description: 'Delay Between Clicks / Visits / Surfs'
         required: true
@@ -78,12 +78,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '1'
+        default: '5'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '0'
+        default: '100'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -149,12 +149,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: false
+        default: true
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '41ac0cfc-bf60-41ce-85bf-bcff947b6446'
+        default: 'c090348a-6a67-4473-a984-a4169bdb7135'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -176,7 +176,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Australia'
+        default: 'Italy'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'France'
+        default: 'Canada'
       proxy_type:
         description: 'Proxy Type'
         required: true

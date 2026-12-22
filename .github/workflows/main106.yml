@@ -36,7 +36,7 @@ on:
           - '8'
           - '9'
           - '10'
-        default: '1'
+        default: '5'
       delay_between_clicks:
         description: 'Delay Between Clicks / Visits / Surfs'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '84384160-f991-408f-9f6b-b3d0839b45c6'
+        default: 'c090348a-6a67-4473-a984-a4169bdb7135'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -176,7 +176,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Australia'
+        default: 'Italy'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Canada'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -3910,7 +3910,7 @@ jobs:
              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-|PATHWAY ASSIGNED|PATHWAY DETECTED|Action mode is')
              if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 15 } else { 120 })) { return }
+             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 30 } else { 300 })) { return }
              $script:LL_Last = [datetime]::UtcNow
              $headers = @{
                  'Authorization' = "Bearer $ghTok"
@@ -9185,7 +9185,7 @@ jobs:
              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-|PATHWAY ASSIGNED|PATHWAY DETECTED|Action mode is')
              if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 15 } else { 120 })) { return }
+             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 30 } else { 300 })) { return }
              $script:LL_Last = [datetime]::UtcNow
              $headers = @{
                  'Authorization' = "Bearer $ghTok"
@@ -9349,7 +9349,7 @@ jobs:
              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-|PATHWAY ASSIGNED|PATHWAY DETECTED|Action mode is')
              if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 15 } else { 120 })) { return }
+             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 30 } else { 300 })) { return }
              $script:LL_Last = [datetime]::UtcNow
              $headers = @{
                  'Authorization' = "Bearer $ghTok"

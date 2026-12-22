@@ -36,7 +36,7 @@ on:
           - '8'
           - '9'
           - '10'
-        default: '1'
+        default: '5'
       delay_between_clicks:
         description: 'Delay Between Clicks / Visits / Surfs'
         required: true
@@ -78,12 +78,12 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '1'
+        default: '5'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '0'
+        default: '100'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '2cf3af82-8ff3-415b-8285-1c09492e42c5'
+        default: 'c090348a-6a67-4473-a984-a4169bdb7135'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -176,7 +176,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Australia'
+        default: 'Italy'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Canada'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -2243,6 +2243,7 @@ jobs:
           if last_err:
            raise last_err
           raise RuntimeError("download_zip_rest failed")
+         _got = set()  # chunks already saved: never downloaded twice
          def fetch_via_rest():
           dest = os.path.join(TEMP, "proxy_pool")
           os.makedirs(dest, exist_ok=True)
@@ -2254,7 +2255,7 @@ jobs:
           ok = False
           for a in arts:
            name = a.get("name") or ""
-           if not name.startswith("proxy-chunk-"):
+           if not name.startswith("proxy-chunk-") or a.get("id") in _got:
             continue
            try:
             blob = download_zip_rest(a["id"])
@@ -2266,6 +2267,7 @@ jobs:
                 out.write(z.read(fn))
                say(f"[Pool] REST saved {name} -> {target}")
                ok = True
+            _got.add(a["id"])
            except Exception as e:
             say(f"[Pool] REST download {name} failed: {type(e).__name__}: {e}")
           return ok
@@ -2424,7 +2426,7 @@ jobs:
           need_seq = TASK if TASK <= POOL_TOTAL else None
           have_primary = need_seq is not None and need_seq in pool_map
           if not have_primary and len(pool_map) < max(1, min(INITIAL, POOL_TOTAL)):
-           if "gh" not in tried_methods or attempt % 3 == 0:
+           if False:  # gh CLI method off: it made one lookup per chunk name; REST lists once
             say("[Pool] Backup method: gh CLI download...")
             try:
              fetch_via_gh_cli()

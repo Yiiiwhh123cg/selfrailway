@@ -78,7 +78,7 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '10'
       num_clicks:
         description: 'Clicks'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'a8aa0c01-5a6b-4fc3-bed9-1d6f854ae703'
+        default: 'e75b5efc-13da-43de-ae65-6fb4775be63d'
       proxy_country:
         description: 'Country Geotargeting'
         required: true

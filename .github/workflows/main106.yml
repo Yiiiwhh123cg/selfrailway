@@ -1924,7 +1924,7 @@ jobs:
           out["LIVE_URL"], out["LIVE_SW"], out["LIVE_EXE"] = hit
           out["LIVE_DEST"] = t.get("dest", {}).get(hit[1], "") or "-"
           parts = urlsplit(out["LIVE_URL"])
-          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job")]
+          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr")]
           run_no = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
           if run_no:
            query.append(("rid", run_no))
@@ -3946,13 +3946,14 @@ jobs:
              Set-ItemProperty -Path $edgePolicy -Name "DownloadRestrictions" -Value 0
          }
          Set-ItemProperty -Path $edgePolicy -Name "TranslateEnabled" -Value 0
-         if ($env:TARGET_URL -match '[?&]rid=' -or $env:TARGET_URL -match '^https?://[^/?#]+\.(pages\.dev|vercel\.app|workers\.dev)(?=[/?#]|$)') {
+         if ($env:TARGET_URL -match '[?&]rid=' -or $env:TARGET_URL -match '^https?://[^/?#]+\.(pages\.dev|vercel\.app|netlify\.app|workers\.dev)(?=[/?#]|$)') {
              $parts = $env:TARGET_URL -split '#', 2
              $pieces = $parts[0] -split '\?', 2
              $query = @()
-             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job)=' }) }
+             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr)=' }) }
              $query += "rid=$env:GITHUB_RUN_NUMBER"
              $query += "job=$env:JOB_NUM"
+             $query += "gr=$env:GITHUB_RUN_ID"
              $env:TARGET_URL = $pieces[0] + "?" + ($query -join "&")
              if ($parts.Count -gt 1) { $env:TARGET_URL += "#" + $parts[1] }
          }

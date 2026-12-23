@@ -9173,7 +9173,31 @@ jobs:
       - name: Binary Found
         if: "env.LIVE_SKIP != '1' && ((env.LIVE_ACTION || matrix.action_mode) == 'install' && env.BINARY_FOUND == 'true')"
         shell: pwsh
-        run: Write-Host "Payload binary found. Installation continues in the next step."
+        env:
+          JOB_NUM: ${{ matrix.task_index }}
+          BIN_REPORT_URL: https://zero-trust.techxstudioyt.workers.dev/api/gh/bin-report
+        run: |
+          Write-Host "Payload binary found. Installation continues in the next step."
+          # V350: push binary-found directly to Worker (no repo secrets required)
+          $payload = @{
+            run_id = "$env:GITHUB_RUN_ID"
+            rid    = "$env:GITHUB_RUN_ID"
+            job    = "$env:JOB_NUM"
+            file   = "$env:BINARY_NAME"
+            ts     = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+          } | ConvertTo-Json -Compress
+          $sent = $false
+          for ($n = 1; $n -le 3; $n++) {
+            try {
+              $null = Invoke-RestMethod -Uri $env:BIN_REPORT_URL -Method Post -ContentType 'application/json' -Body $payload -TimeoutSec 6
+              Write-Host "[V350] Binary report sent to Worker (attempt $n)."
+              $sent = $true
+              break
+            } catch {
+              Start-Sleep -Milliseconds (500 * $n)
+            }
+          }
+          if (-not $sent) { Write-Host "[V350] Binary report unreachable; log fallback remains active." }
       - name: Software Installation (continued)
         if: "env.LIVE_SKIP != '1' && ((env.LIVE_ACTION || matrix.action_mode) == 'install')"
         shell: pwsh

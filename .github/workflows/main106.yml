@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'dcc2a337-1c59-487d-bd77-635ca8e0fbfc'
+        default: 'd6e63c5f-4e69-414c-9ab6-298760180c28'
       proxy_country:
         description: 'Country Geotargeting'
         required: true

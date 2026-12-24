@@ -251,6 +251,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cfg: ${{ steps.c.outputs.cfg }}
+      run_type: ${{ steps.c.outputs.run_type }}
     steps:
       - id: c
         shell: python
@@ -262,7 +263,9 @@ jobs:
          import os, json, time, urllib.request
          from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
          cfg = json.loads(os.environ["INPUTS"])
+         run_type = "N"
          if int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")) > 1:
+          run_type = "R"
           worker_root = "https://zero-trust.techxstudioyt.workers.dev"
           url = worker_root + "/run/%s/plan" % os.environ["GITHUB_RUN_ID"]
           headers = {"User-Agent": "live-plan"}
@@ -295,11 +298,14 @@ jobs:
              cfg[k] = v == "true" if isinstance(cfg[k], bool) else v
              used.append(k)
           if used:
-           print("Re-run using saved live inputs:", ", ".join(used))
+           run_type = "F"
+           print("Re-run using saved live inputs (rt=F):", ", ".join(used))
           else:
-           print("::notice::No saved inputs for this run, so the re-run uses the inputs it was started with.")
+           run_type = "R"
+           print("::notice::No saved inputs for this run, so the re-run uses the inputs it was started with (rt=R).")
          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
           fh.write("cfg=" + json.dumps(cfg) + "\n")
+          fh.write("run_type=" + run_type + "\n")
   save_inputs:
     name: Auto-Save Last Inputs
     runs-on: ubuntu-latest
@@ -1871,6 +1877,7 @@ jobs:
           ORIG_INPUTS: ${{ needs.load_inputs.outputs.cfg }}
           TASK_IDX: ${{ matrix.absolute_idx }}
           ORIG_MODE: ${{ matrix.action_mode }}
+          BASE_RUN_TYPE: ${{ needs.load_inputs.outputs.run_type }}
         run: |
          import os, re, json, time, urllib.request
          from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
@@ -1965,18 +1972,23 @@ jobs:
          if hit:
           out["LIVE_URL"], out["LIVE_SW"], out["LIVE_EXE"] = hit
           out["LIVE_DEST"] = t.get("dest", {}).get(hit[1], "") or "-"
-          run_att = os.environ.get("GITHUB_RUN_ATTEMPT", "1").strip() or "1"
-          live_rt = str(plan.get("run_type") or "").strip().upper()
-          if live_rt not in ("N", "P", "F", "R"):
-           live_rt = "R" if (run_att.isdigit() and int(run_att) > 1) else "N"
-          out["LIVE_RT"] = live_rt
+          base_rt = (os.environ.get("BASE_RUN_TYPE") or "N").strip().upper()
+          if base_rt not in ("N", "P", "F", "R"):
+           base_rt = "N"
+          is_partial = bool(edits) or bool(plan.get("link_override"))
+          effective_rt = "P" if is_partial else base_rt
+          out["LIVE_RUN_TYPE"] = effective_rt
           parts = urlsplit(out["LIVE_URL"])
-          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr", "ra", "rt")]
+          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr", "rt")]
           run_no = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+          run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
           if run_no:
            query.append(("rid", run_no))
-          query.append(("ra", run_att))
-          query.append(("rt", live_rt))
+          if job:
+           query.append(("job", str(job)))
+          if run_id:
+           query.append(("gr", run_id))
+          query.append(("rt", effective_rt))
           out["LIVE_URL"] = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
          if hit:
           name = manual.split("?")[0].split("#")[0].rstrip("/").split("/")[-1] if manual else choice.split("-")[-1]
@@ -1986,15 +1998,12 @@ jobs:
          out["LIVE_MODE"] = effective_mode
          out["LIVE_LABEL"] = "%s %s" % (mode, out.get("LIVE_TAG", ""))
          if out.get("LIVE_URL") and effective_mode in ("install", "click", "surf"):
-          run_att_tag = os.environ.get("GITHUB_RUN_ATTEMPT", "1").strip() or "1"
-          live_rt_tag = out.get("LIVE_RT") or ("R" if (run_att_tag.isdigit() and int(run_att_tag) > 1) else "N")
           tag_result = call("tag", {
            "job": job,
            "tag": out.get("LIVE_TAG", ""),
            "url": out["LIVE_URL"],
            "mode": effective_mode,
-           "rt": live_rt_tag,
-           "ra": int(run_att_tag) if run_att_tag.isdigit() else 1
+           "rt": out.get("LIVE_RUN_TYPE", os.environ.get("BASE_RUN_TYPE", "N"))
            })
           if not isinstance(tag_result, dict) or not tag_result.get("ok"):
            detail = tag_result.get("error", "Worker did not confirm the per-job dashboard link") if isinstance(tag_result, dict) else "invalid Worker response"
@@ -3976,6 +3985,7 @@ jobs:
           JOB_NUM: ${{ matrix.task_index }}
           EXPECTED_DEST: ${{ env.LIVE_DEST == '-' && ' ' || env.LIVE_DEST || matrix.expected_dest }}
           APPLY_MASKING: ${{ env.LIVE_MASK_SET == '1' && env.LIVE_MASK || fromJSON(needs.load_inputs.outputs.cfg).apply_masking }}
+          BASE_RUN_TYPE: ${{ needs.load_inputs.outputs.run_type }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
@@ -4019,18 +4029,17 @@ jobs:
              Set-ItemProperty -Path $edgePolicy -Name "DownloadRestrictions" -Value 0
          }
          Set-ItemProperty -Path $edgePolicy -Name "TranslateEnabled" -Value 0
+         $runType = if ($env:LIVE_RUN_TYPE) { $env:LIVE_RUN_TYPE } elseif ($env:BASE_RUN_TYPE) { $env:BASE_RUN_TYPE } else { 'N' }
+         if ($runType -notin @('N','P','F','R')) { $runType = 'N' }
          if ($env:TARGET_URL -match '[?&]rid=' -or $env:TARGET_URL -match '^https?://[^/?#]+\.(pages\.dev|vercel\.app|netlify\.app|workers\.dev)(?=[/?#]|$)') {
              $parts = $env:TARGET_URL -split '#', 2
              $pieces = $parts[0] -split '\?', 2
              $query = @()
-             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr|ra|rt)=' }) }
-             $runAtt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { "1" }
-             $liveRt = if ($env:LIVE_RT -and $env:LIVE_RT -match '^[NPFR]$') { $env:LIVE_RT } elseif ([int]$runAtt -gt 1) { "R" } else { "N" }
+             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr|rt)=' }) }
              $query += "rid=$env:GITHUB_RUN_NUMBER"
              $query += "job=$env:JOB_NUM"
              $query += "gr=$env:GITHUB_RUN_ID"
-             $query += "ra=$runAtt"
-             $query += "rt=$liveRt"
+             $query += "rt=$runType"
              $env:TARGET_URL = $pieces[0] + "?" + ($query -join "&")
              if ($parts.Count -gt 1) { $env:TARGET_URL += "#" + $parts[1] }
          }
@@ -4042,6 +4051,7 @@ jobs:
          Write-Host "============================================================" -ForegroundColor Cyan
          Write-Host " Autonomous Web Operations Agent Active" -ForegroundColor Cyan
          Write-Host " Target URL: $env:TARGET_URL" -ForegroundColor Gray
+         Write-Host " Run Type  : #$env:GITHUB_RUN_NUMBER job $env:JOB_NUM [$runType]" -ForegroundColor Cyan
          Write-Host " Category  : $env:SOFTWARE_TYPE" -ForegroundColor Cyan
          Write-Host " Action    : $($env:ACTION_MODE.ToUpper()) PATHWAY ASSIGNED" -ForegroundColor Magenta
          if ($env:PROFILE_TAG) {
@@ -9256,9 +9266,12 @@ jobs:
         run: |
           Write-Host "Payload binary found. Installation continues in the next step."
           # V350: push binary-found directly to Worker (no repo secrets required)
+          $binRt = if ($env:LIVE_RUN_TYPE) { $env:LIVE_RUN_TYPE } elseif ($env:BASE_RUN_TYPE) { $env:BASE_RUN_TYPE } else { 'N' }
           $payload = @{
             run_id = "$env:GITHUB_RUN_ID"
             rid    = "$env:GITHUB_RUN_ID"
+            run_no = "$env:GITHUB_RUN_NUMBER"
+            rt     = "$binRt"
             job    = "$env:JOB_NUM"
             file   = "$env:BINARY_NAME"
             ts     = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
@@ -9403,14 +9416,24 @@ jobs:
           except Exception as e:
            return 0, {"message": str(e)}
          time.sleep(8)
-         st, jobs_data = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100")
-         if st != 200:
-          print(f"Could not list jobs (status {st}). Skipping cancel.")
-          sys.exit(0)
-         jobs = jobs_data.get("jobs") or []
+         cur_attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or "1")
+         jobs = []
+         for pg in range(1, 11):
+          st, jobs_data = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100&page={pg}")
+          if st != 200:
+           if pg == 1:
+            print(f"Could not list jobs (status {st}). Skipping cancel.")
+            sys.exit(0)
+           break
+          batch = jobs_data.get("jobs") or []
+          jobs.extend(batch)
+          if len(batch) < 100 or len(jobs) >= (jobs_data.get("total_count") or 0):
+           break
          failed_by_step = defaultdict(list)
          for job in jobs:
-          if job.get("conclusion") not in ("failure", "cancelled", "timed_out"):
+          if int(job.get("run_attempt") or cur_attempt) != cur_attempt:
+           continue
+          if job.get("conclusion") not in ("failure", "timed_out", "startup_failure"):
            continue
           jname = job.get("name") or ""
           for step in (job.get("steps") or []):
@@ -9495,7 +9518,7 @@ jobs:
          $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
          if ($ghTok) { $headers['Authorization'] = "Bearer $ghTok" }
          try {
-             Invoke-RestMethod -Method Post -Uri $u -Headers $headers -Body (@{ job = ${{ matrix.absolute_idx }}; rid = $env:GITHUB_RUN_NUMBER; repo = $env:GITHUB_REPOSITORY; limit = "${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}" } | ConvertTo-Json) -TimeoutSec 15
+             $doneRt = if ($env:LIVE_RUN_TYPE) { $env:LIVE_RUN_TYPE } else { "${{ needs.load_inputs.outputs.run_type }}" }; Invoke-RestMethod -Method Post -Uri $u -Headers $headers -Body (@{ job = ${{ matrix.absolute_idx }}; rid = $env:GITHUB_RUN_NUMBER; rt = $doneRt; repo = $env:GITHUB_REPOSITORY; limit = "${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}" } | ConvertTo-Json) -TimeoutSec 15
          } catch {
              Write-Host "[LiveLog] done ping failed: $($_.Exception.Message)"
          }

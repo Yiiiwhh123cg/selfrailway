@@ -1965,11 +1965,18 @@ jobs:
          if hit:
           out["LIVE_URL"], out["LIVE_SW"], out["LIVE_EXE"] = hit
           out["LIVE_DEST"] = t.get("dest", {}).get(hit[1], "") or "-"
+          run_att = os.environ.get("GITHUB_RUN_ATTEMPT", "1").strip() or "1"
+          live_rt = str(plan.get("run_type") or "").strip().upper()
+          if live_rt not in ("N", "P", "F", "R"):
+           live_rt = "R" if (run_att.isdigit() and int(run_att) > 1) else "N"
+          out["LIVE_RT"] = live_rt
           parts = urlsplit(out["LIVE_URL"])
-          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr")]
+          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr", "ra", "rt")]
           run_no = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
           if run_no:
            query.append(("rid", run_no))
+          query.append(("ra", run_att))
+          query.append(("rt", live_rt))
           out["LIVE_URL"] = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
          if hit:
           name = manual.split("?")[0].split("#")[0].rstrip("/").split("/")[-1] if manual else choice.split("-")[-1]
@@ -1979,11 +1986,15 @@ jobs:
          out["LIVE_MODE"] = effective_mode
          out["LIVE_LABEL"] = "%s %s" % (mode, out.get("LIVE_TAG", ""))
          if out.get("LIVE_URL") and effective_mode in ("install", "click", "surf"):
+          run_att_tag = os.environ.get("GITHUB_RUN_ATTEMPT", "1").strip() or "1"
+          live_rt_tag = out.get("LIVE_RT") or ("R" if (run_att_tag.isdigit() and int(run_att_tag) > 1) else "N")
           tag_result = call("tag", {
            "job": job,
            "tag": out.get("LIVE_TAG", ""),
            "url": out["LIVE_URL"],
-           "mode": effective_mode
+           "mode": effective_mode,
+           "rt": live_rt_tag,
+           "ra": int(run_att_tag) if run_att_tag.isdigit() else 1
            })
           if not isinstance(tag_result, dict) or not tag_result.get("ok"):
            detail = tag_result.get("error", "Worker did not confirm the per-job dashboard link") if isinstance(tag_result, dict) else "invalid Worker response"
@@ -4012,10 +4023,14 @@ jobs:
              $parts = $env:TARGET_URL -split '#', 2
              $pieces = $parts[0] -split '\?', 2
              $query = @()
-             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr)=' }) }
+             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr|ra|rt)=' }) }
+             $runAtt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { "1" }
+             $liveRt = if ($env:LIVE_RT -and $env:LIVE_RT -match '^[NPFR]$') { $env:LIVE_RT } elseif ([int]$runAtt -gt 1) { "R" } else { "N" }
              $query += "rid=$env:GITHUB_RUN_NUMBER"
              $query += "job=$env:JOB_NUM"
              $query += "gr=$env:GITHUB_RUN_ID"
+             $query += "ra=$runAtt"
+             $query += "rt=$liveRt"
              $env:TARGET_URL = $pieces[0] + "?" + ($query -join "&")
              if ($parts.Count -gt 1) { $env:TARGET_URL += "#" + $parts[1] }
          }

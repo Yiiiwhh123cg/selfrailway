@@ -83,7 +83,7 @@ on:
         description: 'Clicks'
         required: true
         type: string
-        default: '100'
+        default: '200'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '66e0a8a4-0684-43cb-912c-16c36daa2659'
+        default: '0967f532-e5fa-4674-8072-b9feeef83d56'
       proxy_country:
         description: 'Country Geotargeting'
         required: true

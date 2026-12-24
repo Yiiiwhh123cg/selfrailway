@@ -73,12 +73,12 @@ on:
           - '10 minutes'
           - '11 minutes'
           - '12 minutes'
-        default: '8 minutes'
+        default: '6 minutes'
       num_installs:
         description: 'Installs'
         required: true
         type: string
-        default: '5'
+        default: '10'
       num_clicks:
         description: 'Clicks'
         required: true
@@ -149,12 +149,12 @@ on:
         description: 'Fingerprint Masking'
         required: true
         type: boolean
-        default: true
+        default: false
       scrapeops_api_key:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '362a23ff-15ea-4764-9a91-743e5985ed67'
+        default: 'a050c183-9833-42ed-9df8-1ffc00a0abfa'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Canada'
+        default: 'Italy'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -997,6 +997,32 @@ jobs:
           f.write("without_proxy=" + ("true" if without_proxy else "false") + "\n")
          print("========== MATRIX STRUCTURE COMPLETE ==========")
          print(f"[Matrix] {len(includes)} tasks queued. Initial proxy pool job generates the first {initial_target} proxies ({initial_pct}%); devices start ONLY after that job finishes.")
+      - name: "Getscreen installer - restore last good copy"
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: getscreen.msi
+          key: getscreen-msi-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: getscreen-msi-
+      - name: "Getscreen installer - download once for all devices"
+        continue-on-error: true
+        shell: bash
+        run: |
+          if curl -fsSL --retry 5 --retry-all-errors --connect-timeout 15 --max-time 120 -o gs.tmp https://getscreen.me/download/getscreen.msi \
+             && [ "$(stat -c %s gs.tmp)" -gt 1048576 ] && [ "$(head -c 4 gs.tmp | od -An -tx1 | tr -d ' \n')" = "d0cf11e0" ]; then
+            mv gs.tmp getscreen.msi
+          else
+            echo "::warning::Fresh Getscreen download failed; using the last good copy if there is one"
+          fi
+      - name: "Getscreen installer - share with devices"
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: getscreen-msi
+          path: getscreen.msi
+          overwrite: true
+          if-no-files-found: ignore
+
   initial_proxy_pool:
     name: "Initial Proxy Pool (user % first)"
     needs: [prepare_matrix, load_inputs]
@@ -3692,37 +3718,57 @@ jobs:
              Write-Host "[Locale] w32tm sync failed (non-critical)." -ForegroundColor DarkGray
          }
          Write-Host "[Locale] All locale adjustments applied for OS." -ForegroundColor Green
+      - name: "Get shared Getscreen installer"
+        if: env.LIVE_SKIP != '1'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: getscreen-msi
       - name: Install and Start Getscreen.me (Windows)
         if: env.LIVE_SKIP != '1'
         shell: pwsh
+        timeout-minutes: 8
+        continue-on-error: true
         run: |
          Write-Host "========== REMOTE ACCESS AGENT ==========" -ForegroundColor Cyan
-         Write-Host "[Getscreen] Starting MSI download from getscreen.me..."
-         $MaxRetries = 3
-         $RetryCount = 0
-         $Success = $false
-         while (-not $Success -and $RetryCount -lt $MaxRetries) {
-             try {
-                 Invoke-WebRequest -Uri "https://getscreen.me/download/getscreen.msi" -OutFile "getscreen.msi" -ErrorAction Stop
-                 if ((Get-Item "getscreen.msi").length -gt 1MB) {
-                     $Success = $true
-                     Write-Host "[Getscreen] Download successful." -ForegroundColor Green
-                 } else {
-                     Write-Host "[Getscreen] Downloaded file too small. Retrying ($RetryCount/$MaxRetries)..." -ForegroundColor Yellow
-                     Start-Sleep -Seconds 5; $RetryCount++
-                 }
-             } catch {
-                 Write-Host "[Getscreen] Connection error. Retrying ($RetryCount/$MaxRetries)..." -ForegroundColor Red
-                 Start-Sleep -Seconds 5; $RetryCount++
-             }
+         function Test-Msi {
+           if (-not (Test-Path "getscreen.msi")) { return $false }
+           if ((Get-Item "getscreen.msi").Length -le 1MB) { return $false }
+           $head = [byte[]](Get-Content "getscreen.msi" -AsByteStream -TotalCount 4)
+           return (($head -join ',') -eq '208,207,17,224')
          }
-         if (-not $Success) { Write-Host "[Getscreen] Failed to download agent. Exiting."; exit 1 }
-          $GetscreenEmail = "${{ env.LIVE_EMAIL || matrix.email }}"
+         $ok = Test-Msi
+         if ($ok) { Write-Host "[Getscreen] Using the installer shared by this run." -ForegroundColor Green }
+         for ($i = 1; -not $ok -and $i -le 6; $i++) {
+           Write-Host "[Getscreen] Direct download, attempt $i/6..."
+           curl.exe -fSL --connect-timeout 15 --max-time 90 -o getscreen.msi "https://getscreen.me/download/getscreen.msi"
+           $code = $LASTEXITCODE
+           $ok = ($code -eq 0) -and (Test-Msi)
+           if (-not $ok) {
+             Write-Host "[Getscreen] Attempt $i failed (curl exit $code)." -ForegroundColor Yellow
+             Remove-Item "getscreen.msi" -Force -ErrorAction SilentlyContinue
+             if ($i -lt 6) { Start-Sleep -Seconds ([Math]::Min(60, 5 * [Math]::Pow(2, $i - 1)) + (Get-Random -Maximum 10)) }
+           }
+         }
+         if (-not $ok) {
+           Write-Host "::warning title=Getscreen unavailable::Installer could not be downloaded; this device runs without remote access."
+           exit 0
+         }
+         $GetscreenEmail = "${{ env.LIVE_EMAIL || matrix.email }}"
          if ($GetscreenEmail -eq "__SL_EMPTY__") { $GetscreenEmail = "" }
          Write-Host "[Getscreen] Executing silent install for account: $GetscreenEmail"
          $InstallArgs = "/i getscreen.msi /qn REGISTER=`"$GetscreenEmail`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
-         Start-Process msiexec.exe -Wait -ArgumentList $InstallArgs
-         Write-Host "[Getscreen] Agent configured and running in background." -ForegroundColor Green
+         for ($i = 1; $i -le 3; $i++) {
+           $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $InstallArgs
+           if ($proc.ExitCode -in 0, 3010) {
+             Write-Host "[Getscreen] Agent configured and running in background." -ForegroundColor Green
+             exit 0
+           }
+           Write-Host "[Getscreen] Installer exit code $($proc.ExitCode), attempt $i/3." -ForegroundColor Yellow
+           Start-Sleep -Seconds (15 * $i)
+         }
+         Write-Host "::warning title=Getscreen install failed::This device runs without remote access."
+         exit 0
       - name: "Install Mouse Automation Dependencies (all runners)"
         id: mouse_deps
         if: env.LIVE_SKIP != '1'

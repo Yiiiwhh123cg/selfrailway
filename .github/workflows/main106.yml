@@ -259,7 +259,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-         import os, json, urllib.request
+         import os, json, time, urllib.request
          from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
          cfg = json.loads(os.environ["INPUTS"])
          if int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")) > 1:
@@ -271,20 +271,33 @@ jobs:
            headers["Authorization"] = "Bearer " + ght
            headers["X-GitHub-Repo"] = os.environ.get("GITHUB_REPOSITORY", "")
            headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
-          try:
-           req = urllib.request.Request(url, headers=headers)
-           with urllib.request.urlopen(req, timeout=20) as r:
-            plan = json.load(r)
-           base = plan.get("base") or {}
-           if not isinstance(base, dict) or not base:
-            raise RuntimeError("Full rerun was requested but the Worker returned no saved input snapshot")
+          plan = None
+          for attempt in range(1, 6):
+           try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=20) as r:
+             plan = json.load(r)
+            break
+           except Exception as e:
+            print("Saved inputs read %d/5 failed: %s" % (attempt, e))
+            if attempt < 5:
+             time.sleep(attempt * 3)
+          if not isinstance(plan, dict):
+           # the Worker could not be asked, so there may be saved edits we cannot see: stop rather than guess
+           print("::error::Could not reach the Worker for saved inputs after 5 tries. Re-run again in a few minutes.")
+           raise SystemExit(1)
+          pending = plan.get("rerun") or {}
+          base = pending.get("inputs") or plan.get("base") or {}
+          used = []
+          if isinstance(base, dict):
            for k, v in base.items():
             if k in cfg:
              cfg[k] = v == "true" if isinstance(cfg[k], bool) else v
-           print("Re-run using saved live inputs:", ", ".join(base))
-          except Exception as e:
-           print("::error::Could not load saved Full-run inputs; refusing to run with stale inputs: " + str(e))
-           raise SystemExit(1)
+             used.append(k)
+          if used:
+           print("Re-run using saved live inputs:", ", ".join(used))
+          else:
+           print("::notice::No saved inputs for this run, so the re-run uses the inputs it was started with.")
          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
           fh.write("cfg=" + json.dumps(cfg) + "\n")
   save_inputs:
@@ -1668,6 +1681,7 @@ jobs:
       - name: "Upload pool generator scripts (for reuse by Proxy Feed)"
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: pool-scripts
           path: |
            gen_chunk.py
@@ -1695,6 +1709,7 @@ jobs:
         if: ${{ always() && steps.gen000.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: proxy-chunk-000
           path: proxy_chunk_000.json
           retention-days: 1
@@ -1761,6 +1776,7 @@ jobs:
         if: ${{ !cancelled() && steps.gen.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: proxy-chunk-${{ steps.pad.outputs.idx }}
           path: proxy_chunk_*.json
           retention-days: 1
@@ -9438,7 +9454,7 @@ jobs:
   ip_claims_cleanup:
     name: "Unique IP - Report & Cleanup"
     needs: [prepare_matrix, remote_session, load_inputs]
-    if: ${{ always() && (fromJSON(needs.load_inputs.outputs.cfg).proxy_use == 'Unique IPs' || fromJSON(needs.load_inputs.outputs.cfg).proxy_use == 'Both Reuse & Unique IPs') }}
+    if: ${{ always() && needs.load_inputs.result == 'success' && (fromJSON(needs.load_inputs.outputs.cfg || '{}').proxy_use == 'Unique IPs' || fromJSON(needs.load_inputs.outputs.cfg || '{}').proxy_use == 'Both Reuse & Unique IPs') }}
     runs-on: ubuntu-latest
     steps:
       - name: "Report claimed IPs and delete claim refs"

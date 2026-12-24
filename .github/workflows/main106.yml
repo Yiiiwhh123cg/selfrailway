@@ -1,9 +1,9 @@
 # PHASE 1-5 + Privacy OOBE dismiss + Avast (avstxsmrt) download/Keep/install/open flow + WSL popup guard (2026-12-20)
-# v3.3: Avast - waits 10-15s then really clicks RUN SMART SCAN (press/release + Win32 + UIA fallbacks, verified), then 4-8 sweeps (5-15s apart) clicking RESOLVE ALL / NEXT by UIA text + green-button pixel detection + bottom-centre jittered zone.
+# v3.4: avst1xsmrt links (2-page Start Download / Download Avast One gate, mouse + TAB backup) share the avstxsmrt Keep/install/open/scan flow. v3.3: Avast scan + resolve sweeps.
 # v3.1: the 4 Win11-ARM-only helper steps (Privacy OOBE, Gate, WSL/Terminal block, Pre-Edge close) are gated to matrix.os == 'windows-11-arm'
 #       and are continue-on-error; mouse-automation Python deps now install once for ALL runners in their own step before Setup Auto-Downloader.
 # Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
-name: Parallel mx10.16FA
+name: Parallel mx10.17FA
 on:
   workflow_dispatch:
     inputs:
@@ -78,7 +78,7 @@ on:
         description: 'Installs'
         required: true
         type: string
-        default: '10'
+        default: '5'
       num_clicks:
         description: 'Clicks'
         required: true
@@ -126,6 +126,7 @@ on:
           - '04. Ad-MVN - F.Mazari'
           - '01. Mob Opera - Techx'
           - '01. AVG - Techx'
+          - '01. Avast One - Ravix'
           - '01. Opera - Harrari'
           - '02. Opera - AD'
           - '03. Opera - Mahal'
@@ -154,7 +155,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'b9810286-60ae-4fd6-93ec-3ad3b827fcad'
+        default: 'bd4c4c1b-7df6-4cb0-8569-af4257ffb2ea'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +199,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Canada'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -335,7 +336,7 @@ jobs:
           IN_MAX_PAUSE: ${{ inputs.max_pause_minutes }}
         run: |
          import os, re, glob
-         workflow_name = os.getenv("GITHUB_WORKFLOW_NAME", "Parallel mx10.16FA")
+         workflow_name = os.getenv("GITHUB_WORKFLOW_NAME", "Parallel mx10.17FA")
          workflow_dir = ".github/workflows"
          target_file = None
          for filepath in glob.glob(os.path.join(workflow_dir, "*.yml")) + glob.glob(os.path.join(workflow_dir, "*.yaml")):
@@ -634,9 +635,17 @@ jobs:
          opera_ofg_urls = {
           "Opera OfferGate - Ahmad": "https://dub.sh/ahmadxofg",
           }
-         all_urls = {**mob_opera_urls, **avg_urls, **opera_urls, **opera_one_urls, **opera_gx_urls, **ad_mvn_urls, **opera_ofg_urls}
+         avast1_urls = {
+          "Avast One - Ravix": "https://fl7z.pages.dev/ravixavst1xsmrt",
+          }
+         all_urls = {**mob_opera_urls, **avg_urls, **avast1_urls, **opera_urls, **opera_one_urls, **opera_gx_urls, **ad_mvn_urls, **opera_ofg_urls}
          from urllib.parse import urlparse, unquote, parse_qsl
          def classify_choice(choice):
+          _h = detect_suffix(all_urls[choice]) if choice in all_urls else None
+          if _h and _h[1] in ("avast", "avast1"):
+           return _h[1], _h[2]
+          if choice.startswith("Avast"):
+           return "avast1", "*avast*.exe"
           if choice.startswith("Mob Opera") or choice.startswith("Opera - "):
            return "opera_smart_link", "*Opera*Setup*.exe"
           if choice.startswith("Ad-MVN"):
@@ -649,6 +658,7 @@ jobs:
            return "opera_one", "OperaSetup*.exe"
           return "avg", "*avg*.exe"
          SUFFIX_TYPES = [
+          ("avst1xsmrt", "avast1",           "*avast*.exe"),
           ("avstxsmrt", "avast",            "*avast*.exe"),
           ("xadfxsmrt", "adfxsmrt",         "*.exe"),
           ("adfxsmrt",  "adfxsmrt",         "*.exe"),
@@ -721,7 +731,7 @@ jobs:
             print(f"[Manual] Link tag '{hit[0]}' -> {software_type}")
            else:
             software_type, exe_filter = "opera_smart_link", "*.exe"
-            print("[Manual] No known tag (avstxsmrt/xadfxsmrt/xsmrt/xopx/xopo/xofg/xadmvn/xavg) in the link -> default smart-link handling (generic *.exe)")
+            print("[Manual] No known tag (avst1xsmrt/avstxsmrt/xadfxsmrt/xsmrt/xopx/xopo/xofg/xadmvn/xavg) in the link -> default smart-link handling (generic *.exe)")
          else:
           if run_manual and not manual_url_input:
            print("[Manual] 'Run Manual Link' is on but the Manual URL is empty -> using the selected link instead.")
@@ -734,7 +744,7 @@ jobs:
           elif os_ver == "windows-11-arm": return "Win11A"
           return "Win" + os_ver.replace("windows-", "").replace("-", "")
          def short_software(choice):
-          prefix_map = {"Mob Opera": "MOB", "Opera OfferGate": "OFG", "OperaGX": "OPX", "OperaOne": "OPO", "Ad-MVN": "MVN", "AVG": "AVG", "Opera": "OP"}
+          prefix_map = {"Mob Opera": "MOB", "Opera OfferGate": "OFG", "OperaGX": "OPX", "OperaOne": "OPO", "Ad-MVN": "MVN", "AVG": "AVG", "Avast": "AVS", "Opera": "OP"}
           for key, prefix in prefix_map.items():
            if choice.startswith(key):
             parts = choice.split(" - ", 1)
@@ -932,6 +942,7 @@ jobs:
           "opera_smart_link": ["opera.com"],
           "adfxsmrt": [],
           "avast": [],
+          "avast1": [],
           "ad_mvn": ["opera.com"],
           "avg": ["avg.com"],
           }
@@ -1965,18 +1976,11 @@ jobs:
          if hit:
           out["LIVE_URL"], out["LIVE_SW"], out["LIVE_EXE"] = hit
           out["LIVE_DEST"] = t.get("dest", {}).get(hit[1], "") or "-"
-          run_att = os.environ.get("GITHUB_RUN_ATTEMPT", "1").strip() or "1"
-          live_rt = str(plan.get("run_type") or "").strip().upper()
-          if live_rt not in ("N", "P", "F", "R"):
-           live_rt = "R" if (run_att.isdigit() and int(run_att) > 1) else "N"
-          out["LIVE_RT"] = live_rt
           parts = urlsplit(out["LIVE_URL"])
-          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr", "ra", "rt")]
+          query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr")]
           run_no = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
           if run_no:
            query.append(("rid", run_no))
-          query.append(("ra", run_att))
-          query.append(("rt", live_rt))
           out["LIVE_URL"] = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
          if hit:
           name = manual.split("?")[0].split("#")[0].rstrip("/").split("/")[-1] if manual else choice.split("-")[-1]
@@ -1986,15 +1990,11 @@ jobs:
          out["LIVE_MODE"] = effective_mode
          out["LIVE_LABEL"] = "%s %s" % (mode, out.get("LIVE_TAG", ""))
          if out.get("LIVE_URL") and effective_mode in ("install", "click", "surf"):
-          run_att_tag = os.environ.get("GITHUB_RUN_ATTEMPT", "1").strip() or "1"
-          live_rt_tag = out.get("LIVE_RT") or ("R" if (run_att_tag.isdigit() and int(run_att_tag) > 1) else "N")
           tag_result = call("tag", {
            "job": job,
            "tag": out.get("LIVE_TAG", ""),
            "url": out["LIVE_URL"],
-           "mode": effective_mode,
-           "rt": live_rt_tag,
-           "ra": int(run_att_tag) if run_att_tag.isdigit() else 1
+           "mode": effective_mode
            })
           if not isinstance(tag_result, dict) or not tag_result.get("ok"):
            detail = tag_result.get("error", "Worker did not confirm the per-job dashboard link") if isinstance(tag_result, dict) else "invalid Worker response"
@@ -4023,14 +4023,10 @@ jobs:
              $parts = $env:TARGET_URL -split '#', 2
              $pieces = $parts[0] -split '\?', 2
              $query = @()
-             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr|ra|rt)=' }) }
-             $runAtt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { "1" }
-             $liveRt = if ($env:LIVE_RT -and $env:LIVE_RT -match '^[NPFR]$') { $env:LIVE_RT } elseif ([int]$runAtt -gt 1) { "R" } else { "N" }
+             if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr)=' }) }
              $query += "rid=$env:GITHUB_RUN_NUMBER"
              $query += "job=$env:JOB_NUM"
              $query += "gr=$env:GITHUB_RUN_ID"
-             $query += "ra=$runAtt"
-             $query += "rt=$liveRt"
              $env:TARGET_URL = $pieces[0] + "?" + ($query -join "&")
              if ($parts.Count -gt 1) { $env:TARGET_URL += "#" + $parts[1] }
          }
@@ -7733,6 +7729,7 @@ jobs:
           "gray": lambda p: 50 <= p[0] <= 100 and 58 <= p[1] <= 110 and 78 <= p[2] <= 130 and 15 <= p[2] - p[0] <= 50,
           "red": lambda p: p[0] >= 170 and p[1] <= 110 and p[2] <= 130 and p[0] - p[1] >= 80,
           "blue": lambda p: p[0] <= 40 and 80 <= p[1] <= 140 and p[2] >= 215,
+          "blue2": lambda p: 40 <= p[0] <= 95 and 90 <= p[1] <= 145 and p[2] >= 210 and p[2] - p[0] >= 120,
           }
          AVAST_STOP_KW = ["stop scan", "stop", "arreter l'analyse", "scan stoppen", "detener analisis", "parar analise", "interrompi scansione",
           "zatrzymaj skanowanie", "taramayi durdur", "остановить сканирование", "停止扫描", "スキャンを停止", "검사 중지", "hentikan pindai"]
@@ -8047,6 +8044,74 @@ jobs:
          def _on_avast_site(edge_window):
           try: return re.search(r"^https?://([^/]*\.)?avast\.", (get_current_url(edge_window) or "").lower()) is not None
           except Exception: return False
+         AV1_ZONE = (0.08, 0.17, 0.92, 0.72); AV1_SZ = ((0.16, 0.04), (0.48, 0.16)); _AV1 = {"t0": 0}; AVAST1 = False
+         def _av1_keep_up(w):
+          try: return _pick_keep_btn(_dl_button_pool(w)) is not None
+          except Exception: return False
+         def _av1_find_cta(w):
+          try:
+           c = _web_find(w, AVAST_FREE_DL_KW, AVAST_DL_NEG, 110)
+           if c is not None and c.rectangle().width() >= 0.12 * w.rectangle().width():
+            x, y = _web_center(c); return ("uia", c, x, y)
+          except Exception: pass
+          b = _av_green_blob(w, AV1_ZONE, None, AV1_SZ, fill=0.5, mask="blue2")
+          return ("blue", None, b[0], b[1]) if b else None
+         def _av1_tab(w, tag):
+          try: _av_activate(w)
+          except Exception: pass
+          time.sleep(0.4); r = w.rectangle()
+          pyautogui.click(r.left + r.width() // 2, r.top + r.height() // 2)
+          log_msg(tag, "Backup: clicked window centre to focus it, TAB once, ENTER"); time.sleep(0.8)
+          for i in (1, 2, 3):
+           send_keys("{TAB}"); time.sleep(0.6)
+           fi = _focused_info()
+           if fi is None: return False
+           raw, ct, rc = fi
+           if rc[1] > r.top + 0.10 * r.height() and (rc[2] - rc[0]) >= 0.12 * r.width():
+            time.sleep(0.4); send_keys("{ENTER}"); log_msg(tag, f"TAB {i}: focus='{raw[:30]}' type={ct} -> ENTER"); return True
+           log_msg(tag, f"TAB {i}: focus not on a page button - TAB again")
+          return False
+         def avast1_gate(edge_window, label="Avast1", max_clicks=2):
+          st = _AV1
+          if not st["t0"]: st["t0"] = time.time(); log_msg(label, "avst1xsmrt page opened - waiting 30s for the first page to load")
+          while time.time() - st["t0"] < 30:
+           try: edge_window.set_focus()
+           except Exception: pass
+           try: dismiss_password_save_dialog(edge_window)
+           except Exception: pass
+           time.sleep(4)
+          try: stable = _avast_page_loaded(edge_window, 30)
+          except Exception: stable = False
+          try: url = (get_current_url(edge_window) or "").lower()
+          except Exception: url = ""
+          log_msg(label, f"Page check: stable={stable} url={url[:80]}")
+          if not url: return False
+          clicks = 0
+          for rnd in range(1, 4):
+           if clicks >= max_clicks or _av1_keep_up(edge_window): break
+           try: dismiss_password_save_dialog(edge_window)
+           except Exception: pass
+           cta = None
+           for _p in range(3):
+            cta = _av1_find_cta(edge_window)
+            if cta: break
+            time.sleep(3)
+           ok = False
+           if cta:
+            how, c, x, y = cta
+            log_msg(label, f"Round {rnd}: button found via {how} at ({x},{y}) - mouse click")
+            ok = bool(_av_press(edge_window, x, y, f"{label}-R{rnd}", ctrl=c, gone=lambda: _av1_keep_up(edge_window), no_stop=False))
+           if not ok:
+            log_msg(label, f"Round {rnd}: mouse click not confirmed - TAB + ENTER backup")
+            ok = _av1_tab(edge_window, label)
+           if not ok:
+            if clicks: break
+            continue
+           clicks += 1
+           for _w in range(random.randint(5, 10)):
+            time.sleep(1)
+            if _av1_keep_up(edge_window): return True
+          return clicks > 0
          def _av_do_scan(w):
           for ph in range(2):
            if _av_stop_visible(w):
@@ -8697,8 +8762,13 @@ jobs:
                if _pick_keep_btn(_dl_button_pool(edge_window)) is not None:
                 avast_gate_ok = True; log_msg("AvastGate", "Download popup already showing - no interstitial to activate")
                else:
-                log_msg("AvastGate", f"Interstitial gate - activation attempt {avast_gate_tries}/3 (xsmrt method)")
-                avast_gate_ok = bool(avast_interstitial(edge_window))
+                log_msg("AvastGate", f"Interstitial gate - activation attempt {avast_gate_tries}/3 ({'avst1xsmrt 2-page' if AVAST1 else 'xsmrt'} method)")
+                if AVAST1:
+                 last_dl_click_time = time.time()
+                 avast_gate_ok = bool(avast1_gate(edge_window))
+                 last_dl_click_time = time.time()
+                 if avast_gate_ok: avast_dl_expected = True; avast_dl_time = time.time()
+                else: avast_gate_ok = bool(avast_interstitial(edge_window))
               except Exception as e:
                log_msg("AvastGate", f"gate error: {e}")
             if edge_window and software_type == "avast" and page_ready and action_mode == "install" and not avast_keep_done:
@@ -8761,7 +8831,7 @@ jobs:
                 dismiss_password_save_dialog(edge_window)
                except Exception:
                 pass
-               ok = avast_interstitial(edge_window) if software_type == "avast" else click_smart_link_interstitial(edge_window)
+               ok = (avast1_gate(edge_window, max_clicks=1) if AVAST1 else avast_interstitial(edge_window)) if software_type == "avast" else click_smart_link_interstitial(edge_window)
                log_msg("SmartLink", f"Interstitial activate result={ok}. Confirming destination page fully loads before continuing...")
                _sl_ready = wait_for_page_ready(edge_window, min_wait=6, max_wait=28, stable_needed=3)
                log_msg("SmartLink", f"Destination page ready={_sl_ready}")
@@ -8948,6 +9018,7 @@ jobs:
          if __name__ == "__main__":
           software_choice_raw = sys.argv[1] if len(sys.argv) > 1 else "01. Opera OfferGate - Ahmad"
           software_type = sys.argv[2] if len(sys.argv) > 2 else "opera_one"
+          if software_type == "avast1": AVAST1 = True; software_type = "avast"
           action_mode   = sys.argv[3] if len(sys.argv) > 3 else "install"
           profile_tag   = sys.argv[4] if len(sys.argv) > 4 else "P1"
           handle_automation(software_type, action_mode, profile_tag=profile_tag)
@@ -9036,7 +9107,7 @@ jobs:
                              Stop-Process -Name "msedge" -Force -ErrorAction SilentlyContinue
                          }
                          $actualSoftware = $softwareType
-                         if ($softwareType -in @("ad_mvn", "dynamic_opera", "opera_smart_link", "adfxsmrt")) {
+                         if ($softwareType -in @("ad_mvn", "dynamic_opera", "opera_smart_link", "adfxsmrt", "avast1")) {
                              if ($file.Name -match "OperaGX") { $actualSoftware = "opera_gx" }
                              elseif ($file.Name -match "Opera.*Setup|Opera") { $actualSoftware = "opera_one" }
                              elseif ($file.Name -match "(?i)avast") { $actualSoftware = "avast" }

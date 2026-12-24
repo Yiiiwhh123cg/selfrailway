@@ -15,7 +15,7 @@ on:
           - 'windows-2025'
           - 'windows-2022'
           - 'windows-11-arm'
-        default: 'windows-11-arm'
+        default: 'windows-2025'
       getscreen_email:
         description: 'Getscreen.me Account Email'
         required: true
@@ -73,12 +73,12 @@ on:
           - '10 minutes'
           - '11 minutes'
           - '12 minutes'
-        default: '6 minutes'
+        default: '8 minutes'
       num_installs:
         description: 'Installs'
         required: true
         type: string
-        default: '10'
+        default: '5'
       num_clicks:
         description: 'Clicks'
         required: true
@@ -154,7 +154,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: '66e0a8a4-0684-43cb-912c-16c36daa2659'
+        default: '0bce5d29-3cf3-4bcf-95b3-5776cbe3b2ed'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -198,7 +198,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Canada'
       proxy_type:
         description: 'Proxy Type'
         required: true

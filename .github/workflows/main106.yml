@@ -273,25 +273,22 @@ jobs:
            headers["X-GitHub-Repo"] = os.environ.get("GITHUB_REPOSITORY", "")
            headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
           plan = None
-          import random as _rnd, urllib.error as _ue
-          for attempt in range(1, 5):
+          for attempt in range(1, 6):
            try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=20) as r:
              plan = json.load(r)
             break
-           except _ue.HTTPError as e:
-            print("Saved inputs read %d/4 HTTP %s: %s" % (attempt, e.code, e))
-            if e.code in (400, 401, 403, 404):
-             break
-            if attempt < 4:
-             ra = e.headers.get("Retry-After") if e.headers else None
-             delay = float(ra) if (ra and ra.isdigit()) else min(20.0, (2 ** attempt) + _rnd.uniform(0.5, 2.5))
-             time.sleep(delay)
            except Exception as e:
-            print("Saved inputs read %d/4 failed: %s" % (attempt, e))
-            if attempt < 4:
-             time.sleep(min(20.0, (2 ** attempt) + _rnd.uniform(0.5, 2.5)))
+            print("Saved inputs read %d/5 failed: %s" % (attempt, e))
+            if attempt < 5:
+             import random as _r
+             _ra = 0.0
+             try:
+              _ra = float((e.headers.get("Retry-After") if getattr(e, "headers", None) else None) or 0)
+             except Exception:
+              pass
+             time.sleep(min(20.0, max(_ra, attempt * 4.0)) + _r.uniform(0.5, 2.0))
           if not isinstance(plan, dict):
            # the Worker could not be asked, so there may be saved edits we cannot see: stop rather than guess
            print("::error::Could not reach the Worker for saved inputs after 5 tries. Re-run again in a few minutes.")
@@ -1879,7 +1876,7 @@ jobs:
             $h['Authorization'] = "Bearer $env:GH_TOKEN"
           } catch { Write-Host "OIDC not available, using the normal check" }
           $b = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $env:JOB_NUM; attempt = $env:GITHUB_RUN_ATTEMPT; event = 'job_start'; line = 'job_start' } | ConvertTo-Json -Compress
-          foreach ($n in 1..2) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { if ($n -lt 2) { Start-Sleep -Milliseconds (Get-Random -Minimum 2000 -Maximum 6000) } } }
+          foreach ($n in 1..3) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}; if ($code -in 400, 401, 403, 413) { break }; if ($n -lt 3) { Start-Sleep -Milliseconds ($n * (Get-Random -Minimum 900 -Maximum 2600)) } } }
       - name: Apply Live Run Plan
         # SL_LIVE_PLAN (the dashboard shows its Live button when it finds this marker)
         shell: python
@@ -1892,7 +1889,7 @@ jobs:
           TASK_IDX: ${{ matrix.absolute_idx }}
           ORIG_MODE: ${{ matrix.action_mode }}
         run: |
-         import os, re, json, time, random, urllib.request, urllib.error
+         import os, re, json, time, urllib.request
          from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
          worker_root = "https://zero-trust.techxstudioyt.workers.dev"
          gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
@@ -1905,12 +1902,8 @@ jobs:
           "X-GitHub-Repo": os.environ.get("GITHUB_REPOSITORY", ""),
           "X-GitHub-Run-Id": os.environ.get("GITHUB_RUN_ID", "")}
          headers["Authorization"] = "Bearer " + gh_token
-         _worker_degraded = {"down": False}
          def call(op, body=None):
-          if _worker_degraded["down"] and op == "tag":
-           return {"error": "worker degraded; skipped tag"}
           last_error = None
-          transient = False
           for attempt in range(3):
            try:
             req = urllib.request.Request(root + op, data=json.dumps(body).encode() if body is not None else None,
@@ -1920,26 +1913,11 @@ jobs:
              if isinstance(payload, dict) and payload.get("error"):
               raise RuntimeError(str(payload["error"]))
              return payload
-           except urllib.error.HTTPError as e:
-            last_error = e
-            print("[Live] dashboard %s HTTP %s: %s" % (op, e.code, e))
-            if e.code in (429, 500, 502, 503, 504):
-             transient = True
-             if attempt < 2:
-              ra = e.headers.get("Retry-After") if e.headers else None
-              wait_s = float(ra) if (ra and ra.isdigit()) else min(20.0, (2 ** (attempt + 1)) + random.uniform(0.5, 2.5))
-              time.sleep(wait_s)
-             continue
-            break
            except Exception as e:
             last_error = e
-            transient = True
-            print("[Live] dashboard %s failed: %s" % (op, e))
-            if attempt < 2:
-             time.sleep(min(15.0, (2 ** (attempt + 1)) + random.uniform(0.5, 2.5)))
-          if transient:
-           _worker_degraded["down"] = True
-          return {"error": str(last_error or "dashboard request failed"), "transient": transient}
+            print("[Live] dashboard request failed:", e)
+            time.sleep(3)
+          return {"error": str(last_error or "dashboard request failed")}
          plan_snapshot = call("plan")
          plan_inputs = plan_snapshot.get("inputs") if isinstance(plan_snapshot, dict) else {}
          plan_inputs = plan_inputs if isinstance(plan_inputs, dict) else {}
@@ -1952,13 +1930,8 @@ jobs:
           raise SystemExit(1)
          plan = call("claim", {"job": job, "orig": os.environ.get("ORIG_MODE"), "repo": os.environ.get("GITHUB_REPOSITORY")})
          if not plan or plan.get("error"):
-          err_msg = str(plan.get("error") if isinstance(plan, dict) else "no response")
-          if isinstance(plan, dict) and plan.get("transient"):
-           print("::warning::Live plan claim failed transiently (%s); continuing with matrix defaults instead of failing job." % err_msg)
-           plan = {"mode": os.environ.get("ORIG_MODE"), "inputs": {}}
-          else:
-           print("::error::Live plan claim failed; refusing to silently use stale runner settings: " + err_msg)
-           raise SystemExit(1)
+          print("::error::Live plan claim failed; refusing to silently use stale runner settings: " + str(plan.get("error") if isinstance(plan, dict) else "no response"))
+          raise SystemExit(1)
          out = {}
          edits = plan.get("inputs") or {}
          now = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in json.loads(os.environ.get("ORIG_INPUTS") or "{}").items()}
@@ -4018,8 +3991,7 @@ jobs:
              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-|PATHWAY ASSIGNED|PATHWAY DETECTED|Action mode is')
              if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-             if ($script:LL_CoolUntil -and [datetime]::UtcNow -lt $script:LL_CoolUntil) { return }
-             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 60 } else { 300 })) { return }
+             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 30 } else { 300 })) { return }
              $script:LL_Last = [datetime]::UtcNow
              $headers = @{
                  'Authorization' = "Bearer $ghTok"
@@ -4029,22 +4001,23 @@ jobs:
                  'User-Agent' = 'gh-actions-livelog'
              }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
-             $maxTries = if ($isCritical) { 3 } else { 1 }
-             for ($attempt = 1; $attempt -le $maxTries; $attempt++) {
+             for ($attempt = 1; $attempt -le $(if ($isCritical) { 3 } else { 1 }); $attempt++) {
                  try {
-                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8; if ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
+                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8
+                     if ($reply.paced -or $reply.deferred) { $script:LL_Watch = $false }
+                     elseif ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
                      $script:LL_Fails = 0
-                     $script:LL_CoolUntil = $null
                      return
                  } catch {
                      $script:LL_Fails++
-                     if ($script:LL_Fails -ge 3) {
-                         $script:LL_CoolUntil = [datetime]::UtcNow.AddSeconds(60)
-                         Write-Host "[LiveLog] Worker busy/rate-limited; pausing live logs for 60s."
-                         return
+                     $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+                     if ($code -in 400, 401, 403, 413) { return }
+                     if ($attempt -lt $(if ($isCritical) { 3 } else { 1 })) {
+                         $base = if ($code -eq 429 -or $code -ge 500) { 1500 * $attempt } else { 700 * $attempt }
+                         Start-Sleep -Milliseconds ($base + (Get-Random -Minimum 250 -Maximum 1200))
+                     } elseif ($script:LL_Fails -le 2) {
+                         Write-Host "[LiveLog] push failed: $($_.Exception.Message)"
                      }
-                     if ($attempt -lt $maxTries) { Start-Sleep -Milliseconds (Get-Random -Minimum 1500 -Maximum 4000) }
-                     elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                  }
              }
          }
@@ -8341,7 +8314,7 @@ jobs:
             headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
             req = urllib.request.Request(LIVE_LOG_ENDPOINT, data=body, method="POST", headers=headers)
             last_error = None
-            for attempt in range(2):
+            for attempt in range(3):
              try:
               with urllib.request.urlopen(req, timeout=8) as response:
                response.read(2048)
@@ -8351,12 +8324,18 @@ jobs:
               last_error = e
               if e.code not in (408, 425, 429, 500, 502, 503, 504):
                break
-              if attempt < 1:
-               time.sleep(random.uniform(2.0, 5.0))
+              if attempt < 2:
+               try:
+                _ra = float((e.headers.get("Retry-After") if e.headers else None) or 0)
+               except Exception:
+                _ra = 0
+               _wait = min(12.0, max(_ra, 1.2 * (attempt + 1))) + random.uniform(0.3, 1.4)
+               time.sleep(_wait)
+               continue
              except Exception as e:
               last_error = e
-              if attempt < 1:
-               time.sleep(random.uniform(1.5, 4.0))
+             if attempt < 2:
+              time.sleep(1.0 * (attempt + 1) + random.uniform(0.3, 1.2))
             if last_error:
              log_msg("Landing", f"push to dashboard failed ({type(last_error).__name__}); job log still contains the report.")
            except Exception as e:
@@ -9403,8 +9382,7 @@ jobs:
              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-|PATHWAY ASSIGNED|PATHWAY DETECTED|Action mode is')
              if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-             if ($script:LL_CoolUntil -and [datetime]::UtcNow -lt $script:LL_CoolUntil) { return }
-             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 60 } else { 300 })) { return }
+             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 30 } else { 300 })) { return }
              $script:LL_Last = [datetime]::UtcNow
              $headers = @{
                  'Authorization' = "Bearer $ghTok"
@@ -9414,22 +9392,23 @@ jobs:
                  'User-Agent' = 'gh-actions-livelog'
              }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
-             $maxTries = if ($isCritical) { 3 } else { 1 }
-             for ($attempt = 1; $attempt -le $maxTries; $attempt++) {
+             for ($attempt = 1; $attempt -le $(if ($isCritical) { 3 } else { 1 }); $attempt++) {
                  try {
-                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8; if ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
+                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8
+                     if ($reply.paced -or $reply.deferred) { $script:LL_Watch = $false }
+                     elseif ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
                      $script:LL_Fails = 0
-                     $script:LL_CoolUntil = $null
                      return
                  } catch {
                      $script:LL_Fails++
-                     if ($script:LL_Fails -ge 3) {
-                         $script:LL_CoolUntil = [datetime]::UtcNow.AddSeconds(60)
-                         Write-Host "[LiveLog] Worker busy/rate-limited; pausing live logs for 60s."
-                         return
+                     $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+                     if ($code -in 400, 401, 403, 413) { return }
+                     if ($attempt -lt $(if ($isCritical) { 3 } else { 1 })) {
+                         $base = if ($code -eq 429 -or $code -ge 500) { 1500 * $attempt } else { 700 * $attempt }
+                         Start-Sleep -Milliseconds ($base + (Get-Random -Minimum 250 -Maximum 1200))
+                     } elseif ($script:LL_Fails -le 2) {
+                         Write-Host "[LiveLog] push failed: $($_.Exception.Message)"
                      }
-                     if ($attempt -lt $maxTries) { Start-Sleep -Milliseconds (Get-Random -Minimum 1500 -Maximum 4000) }
-                     elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                  }
              }
          }
@@ -9525,57 +9504,49 @@ jobs:
           except Exception as e:
            return 0, {"message": str(e)}
          time.sleep(8)
-         st, jobs_data = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100")
-         if st != 200:
-          print(f"Could not list jobs (status {st}). Skipping cancel.")
-          sys.exit(0)
-         jobs = jobs_data.get("jobs") or []
-         # Sort by completion time so consecutive checks reflect real failure streaks
-         done_jobs = [j for j in jobs if j.get("conclusion") in ("success", "failure")]
-         done_jobs.sort(key=lambda j: j.get("completed_at") or j.get("started_at") or "")
-         SKIP_STEPS = {
-          "Failure Guard (cancel run if N consecutive devices fail at the same step)",
-          "Apply Live Run Plan",
-          "Report Job Finished",
-          "Report job start",
-          "Report job end",
-         }
+         jobs = []
+         for pg in range(1, 11):
+          st, jobs_data = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100&page={pg}")
+          if st != 200:
+           print(f"Could not list jobs page {pg} (status {st}). Skipping cancel.")
+           sys.exit(0)
+          batch = jobs_data.get("jobs") or []
+          jobs.extend(batch)
+          if len(jobs) >= int(jobs_data.get("total_count") or len(jobs)) or not batch:
+           break
+         GUARD_STEP = "Failure Guard (cancel run if N consecutive devices fail at the same step)"
+         done = [j for j in jobs if j.get("status") == "completed" and j.get("conclusion") in ("success", "failure", "timed_out")]
+         done.sort(key=lambda j: j.get("completed_at") or "")
+         # Check the trailing streak of consecutive failed device jobs (ignoring cancelled/skipped)
+         trailing = []
+         for j in reversed(done):
+          if j.get("conclusion") in ("failure", "timed_out"):
+           trailing.append(j)
+          else:
+           break
+         trailing.reverse()
          failed_by_step = defaultdict(list)
-         streak_step = None
-         streak_jobs = []
-         for job in done_jobs:
+         for job in trailing:
           jname = job.get("name") or ""
-          if job.get("conclusion") == "success":
-           streak_step = None
-           streak_jobs = []
-           continue
-          hit_step = None
           for step in (job.get("steps") or []):
            if step.get("conclusion") == "failure":
             sname = (step.get("name") or "").strip()
-            if sname and sname not in SKIP_STEPS:
-             hit_step = sname
+            if sname and sname != GUARD_STEP:
              failed_by_step[sname].append(jname)
-             break
-          if hit_step:
-           if hit_step == streak_step:
-            streak_jobs.append(jname)
-           else:
-            streak_step = hit_step
-            streak_jobs = [jname]
-         for step_name, job_names in failed_by_step.items():
-          unique_jobs = list(dict.fromkeys(job_names))
-          print(f"  Step '{step_name}': {len(unique_jobs)} failed device job(s) -> {unique_jobs[:8]}{'...' if len(unique_jobs)>8 else ''}")
          cancel = False
          trigger_step = None
-         if streak_step and len(dict.fromkeys(streak_jobs)) >= TH:
-          cancel = True
-          trigger_step = streak_step
+         for step_name, job_names in failed_by_step.items():
+          unique_jobs = list(dict.fromkeys(job_names))  # preserve order, dedupe
+          print(f"  Step '{step_name}': {len(unique_jobs)} consecutive failed device job(s) -> {unique_jobs[:8]}{'...' if len(unique_jobs)>8 else ''}")
+          if len(unique_jobs) >= TH:
+           cancel = True
+           trigger_step = step_name
+           break
          if not cancel:
-          print(f"No step has reached the threshold of {TH} device failures. Continuing.")
+          print(f"No step has reached {TH} consecutive device failures (trailing failed jobs={len(trailing)}). Continuing.")
           sys.exit(0)
          print("=" * 60)
-         print(f"CANCEL TRIGGERED: {len(failed_by_step.get(trigger_step, []))} devices failed at step '{trigger_step}' (threshold={TH})")
+         print(f"CANCEL TRIGGERED: {len(failed_by_step.get(trigger_step, []))} consecutive devices failed at step '{trigger_step}' (threshold={TH})")
          print("=" * 60)
          st, res = api("POST", f"/repos/{REPO}/actions/runs/{RUN_ID}/cancel")
          if st in (202, 200):
@@ -9597,8 +9568,7 @@ jobs:
              if (-not $ghTok -or -not $env:GITHUB_RUN_ID -or -not $env:GITHUB_REPOSITORY) { return }
              $isCritical = ($Line -match 'Payload binary found') -or ($Line -match '\[LANDING-|PATHWAY ASSIGNED|PATHWAY DETECTED|Action mode is')
              if (-not $script:LL_Last) { $script:LL_Last = [datetime]::MinValue }
-             if ($script:LL_CoolUntil -and [datetime]::UtcNow -lt $script:LL_CoolUntil) { return }
-             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 60 } else { 300 })) { return }
+             if (-not $Force -and -not $isCritical -and ([datetime]::UtcNow - $script:LL_Last).TotalSeconds -lt $(if ($script:LL_Watch) { 30 } else { 300 })) { return }
              $script:LL_Last = [datetime]::UtcNow
              $headers = @{
                  'Authorization' = "Bearer $ghTok"
@@ -9608,22 +9578,23 @@ jobs:
                  'User-Agent' = 'gh-actions-livelog'
              }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
-             $maxTries = if ($isCritical) { 3 } else { 1 }
-             for ($attempt = 1; $attempt -le $maxTries; $attempt++) {
+             for ($attempt = 1; $attempt -le $(if ($isCritical) { 3 } else { 1 }); $attempt++) {
                  try {
-                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8; if ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
+                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8
+                     if ($reply.paced -or $reply.deferred) { $script:LL_Watch = $false }
+                     elseif ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
                      $script:LL_Fails = 0
-                     $script:LL_CoolUntil = $null
                      return
                  } catch {
                      $script:LL_Fails++
-                     if ($script:LL_Fails -ge 3) {
-                         $script:LL_CoolUntil = [datetime]::UtcNow.AddSeconds(60)
-                         Write-Host "[LiveLog] Worker busy/rate-limited; pausing live logs for 60s."
-                         return
+                     $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+                     if ($code -in 400, 401, 403, 413) { return }
+                     if ($attempt -lt $(if ($isCritical) { 3 } else { 1 })) {
+                         $base = if ($code -eq 429 -or $code -ge 500) { 1500 * $attempt } else { 700 * $attempt }
+                         Start-Sleep -Milliseconds ($base + (Get-Random -Minimum 250 -Maximum 1200))
+                     } elseif ($script:LL_Fails -le 2) {
+                         Write-Host "[LiveLog] push failed: $($_.Exception.Message)"
                      }
-                     if ($attempt -lt $maxTries) { Start-Sleep -Milliseconds (Get-Random -Minimum 1500 -Maximum 4000) }
-                     elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                  }
              }
          }
@@ -9662,7 +9633,7 @@ jobs:
         run: |
           $h = @{ Authorization = "Bearer $env:GH_TOKEN"; 'X-GitHub-Repo' = $env:GITHUB_REPOSITORY; 'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID; 'User-Agent' = 'gh-actions-livelog' }
           $b = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $env:JOB_NUM; attempt = $env:GITHUB_RUN_ATTEMPT; result = '${{ job.status }}'; event = 'job_end'; line = 'job_end' } | ConvertTo-Json -Compress
-          foreach ($n in 1..2) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { if ($n -lt 2) { Start-Sleep -Milliseconds (Get-Random -Minimum 2000 -Maximum 6000) } } }
+          foreach ($n in 1..3) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}; if ($code -in 400, 401, 403, 413) { break }; if ($n -lt 3) { Start-Sleep -Milliseconds ($n * (Get-Random -Minimum 900 -Maximum 2600)) } } }
 
   ip_claims_cleanup:
     name: "Unique IP - Report & Cleanup"

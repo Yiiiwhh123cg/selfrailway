@@ -1898,7 +1898,8 @@ jobs:
          headers["Authorization"] = "Bearer " + gh_token
          def call(op, body=None):
           last_error = None
-          for attempt in range(3):
+          tries = 6 if op == "claim" else 3
+          for attempt in range(tries):
            try:
             req = urllib.request.Request(root + op, data=json.dumps(body).encode() if body is not None else None,
              headers=headers)
@@ -1910,7 +1911,8 @@ jobs:
            except Exception as e:
             last_error = e
             print("[Live] dashboard request failed:", e)
-            time.sleep(3)
+            if attempt < tries - 1:
+             time.sleep(3 * (attempt + 1) + (int(job or 0) % 5))
           return {"error": str(last_error or "dashboard request failed")}
          plan_snapshot = call("plan")
          plan_inputs = plan_snapshot.get("inputs") if isinstance(plan_snapshot, dict) else {}
@@ -1924,8 +1926,9 @@ jobs:
           raise SystemExit(1)
          plan = call("claim", {"job": job, "orig": os.environ.get("ORIG_MODE"), "repo": os.environ.get("GITHUB_REPOSITORY")})
          if not plan or plan.get("error"):
-          print("::error::Live plan claim failed; refusing to silently use stale runner settings: " + str(plan.get("error") if isinstance(plan, dict) else "no response"))
-          raise SystemExit(1)
+          # a dashboard outage must not fail the job: failed jobs can get the whole run cancelled
+          print("::warning::Live plan unavailable, running with the original settings (dashboard edits for this job are not applied): " + str(plan.get("error") if isinstance(plan, dict) else "no response"))
+          plan = {}
          out = {}
          edits = plan.get("inputs") or {}
          now = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in json.loads(os.environ.get("ORIG_INPUTS") or "{}").items()}

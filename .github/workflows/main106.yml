@@ -60,7 +60,7 @@ on:
           - '3-6 minutes'
           - '4-8 minutes'
           - '5-10 minutes'
-        default: '5-10 minutes'
+        default: '4-8 minutes'
       keep_alive_duration:
         description: 'Timeout / Keep Runner Alive'
         required: true
@@ -73,17 +73,17 @@ on:
           - '10 minutes'
           - '11 minutes'
           - '12 minutes'
-        default: '6 minutes'
+        default: '8 minutes'
       num_installs:
         description: 'Installs'
         required: true
         type: string
-        default: '10'
+        default: '5'
       num_clicks:
         description: 'Clicks'
         required: true
         type: string
-        default: '150'
+        default: '100'
       num_surfs:
         description: 'Surfs'
         required: true
@@ -155,7 +155,7 @@ on:
         description: 'ScrapeOps /Floppy /Redscrape /GoLogin /Manual'
         required: false
         type: string
-        default: 'dbdcd623-6229-4737-b202-8af2e623fb37'
+        default: 'f5b4288e-555b-464a-86a4-380d38cdc2e3'
       proxy_country:
         description: 'Country Geotargeting'
         required: true
@@ -177,7 +177,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'France'
+        default: 'USA'
       fallback_country:
         description: 'Fallback Country'
         required: true
@@ -199,7 +199,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Italy'
+        default: 'Canada'
       proxy_type:
         description: 'Proxy Type'
         required: true
@@ -282,13 +282,7 @@ jobs:
            except Exception as e:
             print("Saved inputs read %d/5 failed: %s" % (attempt, e))
             if attempt < 5:
-             import random as _r
-             _ra = 0.0
-             try:
-              _ra = float((e.headers.get("Retry-After") if getattr(e, "headers", None) else None) or 0)
-             except Exception:
-              pass
-             time.sleep(min(20.0, max(_ra, attempt * 4.0)) + _r.uniform(0.5, 2.0))
+             time.sleep(attempt * 3)
           if not isinstance(plan, dict):
            # the Worker could not be asked, so there may be saved edits we cannot see: stop rather than guess
            print("::error::Could not reach the Worker for saved inputs after 5 tries. Re-run again in a few minutes.")
@@ -1876,7 +1870,7 @@ jobs:
             $h['Authorization'] = "Bearer $env:GH_TOKEN"
           } catch { Write-Host "OIDC not available, using the normal check" }
           $b = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $env:JOB_NUM; attempt = $env:GITHUB_RUN_ATTEMPT; event = 'job_start'; line = 'job_start' } | ConvertTo-Json -Compress
-          foreach ($n in 1..3) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}; if ($code -in 400, 401, 403, 413) { break }; if ($n -lt 3) { Start-Sleep -Milliseconds ($n * (Get-Random -Minimum 900 -Maximum 2600)) } } }
+          foreach ($n in 1..4) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { Start-Sleep -Milliseconds ($n * (Get-Random -Minimum 700 -Maximum 2500)) } }
       - name: Apply Live Run Plan
         # SL_LIVE_PLAN (the dashboard shows its Live button when it finds this marker)
         shell: python
@@ -4001,23 +3995,15 @@ jobs:
                  'User-Agent' = 'gh-actions-livelog'
              }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
-             for ($attempt = 1; $attempt -le $(if ($isCritical) { 3 } else { 1 }); $attempt++) {
+             for ($attempt = 1; $attempt -le $(if ($isCritical) { 4 } else { 2 }); $attempt++) {
                  try {
-                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8
-                     if ($reply.paced -or $reply.deferred) { $script:LL_Watch = $false }
-                     elseif ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
+                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8; if ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
                      $script:LL_Fails = 0
                      return
                  } catch {
                      $script:LL_Fails++
-                     $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
-                     if ($code -in 400, 401, 403, 413) { return }
-                     if ($attempt -lt $(if ($isCritical) { 3 } else { 1 })) {
-                         $base = if ($code -eq 429 -or $code -ge 500) { 1500 * $attempt } else { 700 * $attempt }
-                         Start-Sleep -Milliseconds ($base + (Get-Random -Minimum 250 -Maximum 1200))
-                     } elseif ($script:LL_Fails -le 2) {
-                         Write-Host "[LiveLog] push failed: $($_.Exception.Message)"
-                     }
+                     if ($attempt -eq 1) { Start-Sleep -Milliseconds 250 }
+                     elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                  }
              }
          }
@@ -8324,18 +8310,10 @@ jobs:
               last_error = e
               if e.code not in (408, 425, 429, 500, 502, 503, 504):
                break
-              if attempt < 2:
-               try:
-                _ra = float((e.headers.get("Retry-After") if e.headers else None) or 0)
-               except Exception:
-                _ra = 0
-               _wait = min(12.0, max(_ra, 1.2 * (attempt + 1))) + random.uniform(0.3, 1.4)
-               time.sleep(_wait)
-               continue
              except Exception as e:
               last_error = e
              if attempt < 2:
-              time.sleep(1.0 * (attempt + 1) + random.uniform(0.3, 1.2))
+              time.sleep(0.25 * (attempt + 1))
             if last_error:
              log_msg("Landing", f"push to dashboard failed ({type(last_error).__name__}); job log still contains the report.")
            except Exception as e:
@@ -9392,23 +9370,15 @@ jobs:
                  'User-Agent' = 'gh-actions-livelog'
              }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
-             for ($attempt = 1; $attempt -le $(if ($isCritical) { 3 } else { 1 }); $attempt++) {
+             for ($attempt = 1; $attempt -le $(if ($isCritical) { 4 } else { 2 }); $attempt++) {
                  try {
-                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8
-                     if ($reply.paced -or $reply.deferred) { $script:LL_Watch = $false }
-                     elseif ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
+                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8; if ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
                      $script:LL_Fails = 0
                      return
                  } catch {
                      $script:LL_Fails++
-                     $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
-                     if ($code -in 400, 401, 403, 413) { return }
-                     if ($attempt -lt $(if ($isCritical) { 3 } else { 1 })) {
-                         $base = if ($code -eq 429 -or $code -ge 500) { 1500 * $attempt } else { 700 * $attempt }
-                         Start-Sleep -Milliseconds ($base + (Get-Random -Minimum 250 -Maximum 1200))
-                     } elseif ($script:LL_Fails -le 2) {
-                         Write-Host "[LiveLog] push failed: $($_.Exception.Message)"
-                     }
+                     if ($attempt -eq 1) { Start-Sleep -Milliseconds 250 }
+                     elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                  }
              }
          }
@@ -9460,11 +9430,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HEAD_SHA: ${{ github.sha }}
           JOB_DISPLAY_NAME: ${{ matrix.display_name }}
           FAIL_CANCEL_INPUT: ${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}
         run: |
          import os, sys, json, time, urllib.request, urllib.error
-         from collections import Counter, defaultdict
+         from collections import defaultdict
          raw = (os.environ.get("FAIL_CANCEL_INPUT") or "3 Consecutive Failures").strip()
          if raw.lower().startswith("disabled"):
           print("Failure Guard disabled by input. Skipping.")
@@ -9474,10 +9446,10 @@ jobs:
          except ValueError:
           TH = 3
          TH = max(1, min(5, TH))
-         print(f"Failure Guard active. Threshold = {TH} consecutive device failures at the same step.")
          REPO = os.environ["REPO"]
          RUN_ID = os.environ["RUN_ID"]
-         ME = os.environ.get("JOB_DISPLAY_NAME", "")
+         ATTEMPT = int(os.environ.get("RUN_ATTEMPT", "1") or "1")
+         HEAD_SHA = os.environ.get("HEAD_SHA", "").lower()
          API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
          HDR = {
           "Authorization": f"Bearer {os.environ.get('GH_TOKEN', '')}",
@@ -9493,64 +9465,106 @@ jobs:
           if data is not None:
            req.add_header("Content-Type", "application/json")
           try:
-           with urllib.request.urlopen(req, timeout=45) as r:
-            return r.status, json.loads(r.read().decode() or "{}")
+           with urllib.request.urlopen(req, timeout=25) as r:
+            body = r.read().decode() or "{}"
+            try:
+             return r.status, json.loads(body)
+            except Exception:
+             return r.status, {"message": body[:500]}
           except urllib.error.HTTPError as e:
            body = e.read().decode() if e.fp else ""
            try:
             return e.code, json.loads(body or "{}")
            except Exception:
-            return e.code, {"message": body}
+            return e.code, {"message": body[:500]}
           except Exception as e:
            return 0, {"message": str(e)}
+         ACTIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
+         def current_run():
+          return api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}")
          time.sleep(8)
+         st, run_state = current_run()
+         if st != 200:
+          print(f"Could not verify workflow run status (HTTP {st}); cancellation withheld.")
+          sys.exit(0)
+         if int(run_state.get("run_attempt") or 1) != ATTEMPT:
+          print("Run attempt changed while the Failure Guard was starting; cancellation withheld.")
+          sys.exit(0)
+         if run_state.get("status") not in ACTIVE:
+          print(f"Run is no longer active (status={run_state.get('status')}); cancellation withheld.")
+          sys.exit(0)
+         if HEAD_SHA and str(run_state.get("head_sha") or "").lower() != HEAD_SHA:
+          print("Run head SHA does not match this workflow attempt; cancellation withheld.")
+          sys.exit(0)
+         print(f"Failure Guard active. Threshold = {TH} completed device failures at the same step; run attempt {ATTEMPT}.")
          jobs = []
-         for pg in range(1, 11):
-          st, jobs_data = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100&page={pg}")
+         expected = None
+         complete_list = False
+         for page in range(1, 11):
+          st, payload = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?filter=latest&per_page=100&page={page}")
           if st != 200:
-           print(f"Could not list jobs page {pg} (status {st}). Skipping cancel.")
+           print(f"Could not list current-attempt jobs (HTTP {st}); cancellation withheld.")
            sys.exit(0)
-          batch = jobs_data.get("jobs") or []
-          jobs.extend(batch)
-          if len(jobs) >= int(jobs_data.get("total_count") or len(jobs)) or not batch:
+          chunk = payload.get("jobs") or []
+          jobs.extend(chunk)
+          if expected is None:
+           try: expected = int(payload.get("total_count") or 0)
+           except Exception: expected = 0
+          if (expected and len(jobs) >= expected) or len(chunk) < 100:
+           complete_list = True
            break
-         GUARD_STEP = "Failure Guard (cancel run if N consecutive devices fail at the same step)"
-         done = [j for j in jobs if j.get("status") == "completed" and j.get("conclusion") in ("success", "failure", "timed_out")]
-         done.sort(key=lambda j: j.get("completed_at") or "")
-         # Check the trailing streak of consecutive failed device jobs (ignoring cancelled/skipped)
-         trailing = []
-         for j in reversed(done):
-          if j.get("conclusion") in ("failure", "timed_out"):
-           trailing.append(j)
-          else:
-           break
-         trailing.reverse()
+         if not complete_list:
+          print("Job list was truncated at the safety page cap; cancellation withheld.")
+          sys.exit(0)
          failed_by_step = defaultdict(list)
-         for job in trailing:
+         for job in jobs:
+          # The endpoint is filtered to the latest attempt; use run_attempt too when GitHub supplies it.
+          job_attempt = job.get("run_attempt")
+          if job_attempt is not None and int(job_attempt) != ATTEMPT:
+           continue
+          status = str(job.get("status") or "").lower()
+          conclusion = str(job.get("conclusion") or "").lower()
+          # Do not count jobs cancelled by another guard or by GitHub. An in-progress job is eligible
+          # only when its failed step is already recorded (the guard itself keeps the job in progress).
+          if status == "completed" and conclusion not in ("failure", "timed_out"):
+           continue
+          if status not in ("completed", "in_progress"):
+           continue
           jname = job.get("name") or ""
           for step in (job.get("steps") or []):
-           if step.get("conclusion") == "failure":
+           if str(step.get("conclusion") or "").lower() in ("failure", "timed_out"):
             sname = (step.get("name") or "").strip()
-            if sname and sname != GUARD_STEP:
+            if sname and sname != "Failure Guard (cancel run if N consecutive devices fail at the same step)":
              failed_by_step[sname].append(jname)
-         cancel = False
          trigger_step = None
+         trigger_jobs = []
          for step_name, job_names in failed_by_step.items():
-          unique_jobs = list(dict.fromkeys(job_names))  # preserve order, dedupe
-          print(f"  Step '{step_name}': {len(unique_jobs)} consecutive failed device job(s) -> {unique_jobs[:8]}{'...' if len(unique_jobs)>8 else ''}")
+          unique_jobs = list(dict.fromkeys(job_names))
+          print(f"  Step '{step_name}': {len(unique_jobs)} failed device job(s) -> {unique_jobs[:8]}{'...' if len(unique_jobs)>8 else ''}")
           if len(unique_jobs) >= TH:
-           cancel = True
            trigger_step = step_name
+           trigger_jobs = unique_jobs
            break
-         if not cancel:
-          print(f"No step has reached {TH} consecutive device failures (trailing failed jobs={len(trailing)}). Continuing.")
+         if not trigger_step:
+          print(f"No step has reached the threshold of {TH} actual failures in this run attempt. Continuing.")
+          sys.exit(0)
+         # Re-check the run immediately before cancellation. This makes stale job data, completed runs,
+         # and attempt transitions fail closed rather than cancelling a newer or already-finished run.
+         st, latest = current_run()
+         if st != 200 or int(latest.get("run_attempt") or 1) != ATTEMPT or latest.get("status") not in ACTIVE:
+          print("Run changed or finished during the guard check; cancellation withheld.")
+          sys.exit(0)
+         if HEAD_SHA and str(latest.get("head_sha") or "").lower() != HEAD_SHA:
+          print("Run SHA changed during the guard check; cancellation withheld.")
           sys.exit(0)
          print("=" * 60)
-         print(f"CANCEL TRIGGERED: {len(failed_by_step.get(trigger_step, []))} consecutive devices failed at step '{trigger_step}' (threshold={TH})")
+         print(f"CANCEL TRIGGERED: {len(trigger_jobs)} devices failed at step '{trigger_step}' (threshold={TH}, attempt={ATTEMPT})")
          print("=" * 60)
          st, res = api("POST", f"/repos/{REPO}/actions/runs/{RUN_ID}/cancel")
          if st in (202, 200):
-          print("Successfully requested cancellation of the workflow run.")
+          print("Workflow Failure Guard successfully requested cancellation.")
+         elif st == 409:
+          print("Run was already completing/cancelled; no further action needed.")
          else:
           print(f"Cancel request returned status {st}: {res}")
       - name: Keep Runner Alive
@@ -9578,23 +9592,15 @@ jobs:
                  'User-Agent' = 'gh-actions-livelog'
              }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
-             for ($attempt = 1; $attempt -le $(if ($isCritical) { 3 } else { 1 }); $attempt++) {
+             for ($attempt = 1; $attempt -le $(if ($isCritical) { 4 } else { 2 }); $attempt++) {
                  try {
-                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8
-                     if ($reply.paced -or $reply.deferred) { $script:LL_Watch = $false }
-                     elseif ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
+                     $reply = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body $payload -TimeoutSec 8; if ($null -ne $reply.watch) { $script:LL_Watch = [bool]$reply.watch }
                      $script:LL_Fails = 0
                      return
                  } catch {
                      $script:LL_Fails++
-                     $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
-                     if ($code -in 400, 401, 403, 413) { return }
-                     if ($attempt -lt $(if ($isCritical) { 3 } else { 1 })) {
-                         $base = if ($code -eq 429 -or $code -ge 500) { 1500 * $attempt } else { 700 * $attempt }
-                         Start-Sleep -Milliseconds ($base + (Get-Random -Minimum 250 -Maximum 1200))
-                     } elseif ($script:LL_Fails -le 2) {
-                         Write-Host "[LiveLog] push failed: $($_.Exception.Message)"
-                     }
+                     if ($attempt -eq 1) { Start-Sleep -Milliseconds 250 }
+                     elseif ($script:LL_Fails -le 2) { Write-Host "[LiveLog] push failed: $($_.Exception.Message)" }
                  }
              }
          }
@@ -9633,7 +9639,7 @@ jobs:
         run: |
           $h = @{ Authorization = "Bearer $env:GH_TOKEN"; 'X-GitHub-Repo' = $env:GITHUB_REPOSITORY; 'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID; 'User-Agent' = 'gh-actions-livelog' }
           $b = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $env:JOB_NUM; attempt = $env:GITHUB_RUN_ATTEMPT; result = '${{ job.status }}'; event = 'job_end'; line = 'job_end' } | ConvertTo-Json -Compress
-          foreach ($n in 1..3) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}; if ($code -in 400, 401, 403, 413) { break }; if ($n -lt 3) { Start-Sleep -Milliseconds ($n * (Get-Random -Minimum 900 -Maximum 2600)) } } }
+          foreach ($n in 1..4) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { Start-Sleep -Milliseconds ($n * (Get-Random -Minimum 700 -Maximum 2500)) } }
 
   ip_claims_cleanup:
     name: "Unique IP - Report & Cleanup"

@@ -1896,11 +1896,23 @@ jobs:
           "X-GitHub-Repo": os.environ.get("GITHUB_REPOSITORY", ""),
           "X-GitHub-Run-Id": os.environ.get("GITHUB_RUN_ID", "")}
          headers["Authorization"] = "Bearer " + gh_token
+         oidc_at = [0.0]
+         def oidc():
+          if time.time() - oidc_at[0] < 180:
+           return
+          try:
+           r = urllib.request.Request(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=zt-livelog", headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+           with urllib.request.urlopen(r, timeout=8) as res:
+            headers["X-OIDC"] = json.load(res)["value"]
+           oidc_at[0] = time.time()
+          except Exception:
+           headers.pop("X-OIDC", None)
          def call(op, body=None):
           last_error = None
           tries = 6 if op == "claim" else 3
           for attempt in range(tries):
            try:
+            oidc()
             req = urllib.request.Request(root + op, data=json.dumps(body).encode() if body is not None else None,
              headers=headers)
             with urllib.request.urlopen(req, timeout=15) as r:
@@ -3982,6 +3994,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
+         function Get-ZtOidc {   # GitHub signed job identity: the Worker checks it without any lookup
+             if ($script:ZT_OIDC -and [datetime]::UtcNow -lt $script:ZT_OIDC_Until) { return $script:ZT_OIDC }
+             try {
+                 $script:ZT_OIDC = (Invoke-RestMethod -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=zt-livelog" -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -TimeoutSec 8).value
+                 $script:ZT_OIDC_Until = [datetime]::UtcNow.AddMinutes(3)
+             } catch { $script:ZT_OIDC = $null }
+             return $script:ZT_OIDC
+         }
          function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
              $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
              $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
@@ -3997,6 +4017,7 @@ jobs:
                  'Content-Type' = 'application/json'
                  'User-Agent' = 'gh-actions-livelog'
              }
+             $oidc = Get-ZtOidc; if ($oidc) { $headers['X-OIDC'] = $oidc }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
              for ($attempt = 1; $attempt -le $(if ($isCritical) { 4 } else { 2 }); $attempt++) {
                  try {
@@ -8301,6 +8322,12 @@ jobs:
             headers["Authorization"] = "Bearer " + LAND_GH_TOKEN
             headers["X-GitHub-Repo"] = LAND_REPO or os.environ.get("GITHUB_REPOSITORY", "")
             headers["X-GitHub-Run-Id"] = os.environ.get("GITHUB_RUN_ID", "")
+            try:
+             r = urllib.request.Request(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=zt-livelog", headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+             with urllib.request.urlopen(r, timeout=8) as res:
+              headers["X-OIDC"] = json.load(res)["value"]
+            except Exception:
+             pass
             req = urllib.request.Request(LIVE_LOG_ENDPOINT, data=body, method="POST", headers=headers)
             last_error = None
             for attempt in range(3):
@@ -9341,6 +9368,14 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}
         run: |
+         function Get-ZtOidc {   # GitHub signed job identity: the Worker checks it without any lookup
+             if ($script:ZT_OIDC -and [datetime]::UtcNow -lt $script:ZT_OIDC_Until) { return $script:ZT_OIDC }
+             try {
+                 $script:ZT_OIDC = (Invoke-RestMethod -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=zt-livelog" -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -TimeoutSec 8).value
+                 $script:ZT_OIDC_Until = [datetime]::UtcNow.AddMinutes(3)
+             } catch { $script:ZT_OIDC = $null }
+             return $script:ZT_OIDC
+         }
          function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
              $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
              $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
@@ -9356,6 +9391,7 @@ jobs:
                  'Content-Type' = 'application/json'
                  'User-Agent' = 'gh-actions-livelog'
              }
+             $oidc = Get-ZtOidc; if ($oidc) { $headers['X-OIDC'] = $oidc }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
              for ($attempt = 1; $attempt -le $(if ($isCritical) { 4 } else { 2 }); $attempt++) {
                  try {
@@ -9507,6 +9543,14 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           JOB_NUM: ${{ matrix.task_index }}
         run: |
+         function Get-ZtOidc {   # GitHub signed job identity: the Worker checks it without any lookup
+             if ($script:ZT_OIDC -and [datetime]::UtcNow -lt $script:ZT_OIDC_Until) { return $script:ZT_OIDC }
+             try {
+                 $script:ZT_OIDC = (Invoke-RestMethod -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=zt-livelog" -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -TimeoutSec 8).value
+                 $script:ZT_OIDC_Until = [datetime]::UtcNow.AddMinutes(3)
+             } catch { $script:ZT_OIDC = $null }
+             return $script:ZT_OIDC
+         }
          function Send-LiveLog([string]$Line, [string]$Job = $env:JOB_NUM, [switch]$Force) {
              $url = 'https://zero-trust.techxstudioyt.workers.dev/_ll'
              $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
@@ -9522,6 +9566,7 @@ jobs:
                  'Content-Type' = 'application/json'
                  'User-Agent' = 'gh-actions-livelog'
              }
+             $oidc = Get-ZtOidc; if ($oidc) { $headers['X-OIDC'] = $oidc }
              $payload = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $Job; line = $Line } | ConvertTo-Json -Compress
              for ($attempt = 1; $attempt -le $(if ($isCritical) { 4 } else { 2 }); $attempt++) {
                  try {
@@ -9554,6 +9599,7 @@ jobs:
          $headers = @{ 'Content-Type' = 'application/json'; 'User-Agent' = 'gh-actions-livelog'; 'X-GitHub-Repo' = $env:GITHUB_REPOSITORY; 'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID }
          $ghTok = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
          if ($ghTok) { $headers['Authorization'] = "Bearer $ghTok" }
+         try { $headers['X-OIDC'] = (Invoke-RestMethod -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=zt-livelog" -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -TimeoutSec 8).value } catch {}
          try {
              Invoke-RestMethod -Method Post -Uri $u -Headers $headers -Body (@{ job = ${{ matrix.absolute_idx }}; rid = $env:GITHUB_RUN_NUMBER; repo = $env:GITHUB_REPOSITORY; limit = "${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}" } | ConvertTo-Json) -TimeoutSec 15
          } catch {
@@ -9569,6 +9615,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $h = @{ Authorization = "Bearer $env:GH_TOKEN"; 'X-GitHub-Repo' = $env:GITHUB_REPOSITORY; 'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID; 'User-Agent' = 'gh-actions-livelog' }
+          try { $h['X-OIDC'] = (Invoke-RestMethod -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=zt-livelog" -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -TimeoutSec 8).value } catch {}
           $b = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $env:JOB_NUM; attempt = $env:GITHUB_RUN_ATTEMPT; result = '${{ job.status }}'; event = 'job_end'; line = 'job_end' } | ConvertTo-Json -Compress
           foreach ($n in 1..4) { try { Invoke-RestMethod -Uri 'https://zero-trust.techxstudioyt.workers.dev/_ll' -Method Post -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 8 | Out-Null; break } catch { Start-Sleep -Milliseconds ($n * (Get-Random -Minimum 700 -Maximum 2500)) } }
 

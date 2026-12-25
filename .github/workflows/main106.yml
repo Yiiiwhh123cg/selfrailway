@@ -9430,13 +9430,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          HEAD_SHA: ${{ github.sha }}
           JOB_DISPLAY_NAME: ${{ matrix.display_name }}
           FAIL_CANCEL_INPUT: ${{ fromJSON(needs.load_inputs.outputs.cfg).consecutive_failures_cancel }}
         run: |
          import os, sys, json, time, urllib.request, urllib.error
-         from collections import defaultdict
+         from collections import Counter, defaultdict
          raw = (os.environ.get("FAIL_CANCEL_INPUT") or "3 Consecutive Failures").strip()
          if raw.lower().startswith("disabled"):
           print("Failure Guard disabled by input. Skipping.")
@@ -9446,10 +9444,10 @@ jobs:
          except ValueError:
           TH = 3
          TH = max(1, min(5, TH))
+         print(f"Failure Guard active. Threshold = {TH} consecutive device failures at the same step.")
          REPO = os.environ["REPO"]
          RUN_ID = os.environ["RUN_ID"]
-         ATTEMPT = int(os.environ.get("RUN_ATTEMPT", "1") or "1")
-         HEAD_SHA = os.environ.get("HEAD_SHA", "").lower()
+         ME = os.environ.get("JOB_DISPLAY_NAME", "")
          API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
          HDR = {
           "Authorization": f"Bearer {os.environ.get('GH_TOKEN', '')}",
@@ -9465,106 +9463,52 @@ jobs:
           if data is not None:
            req.add_header("Content-Type", "application/json")
           try:
-           with urllib.request.urlopen(req, timeout=25) as r:
-            body = r.read().decode() or "{}"
-            try:
-             return r.status, json.loads(body)
-            except Exception:
-             return r.status, {"message": body[:500]}
+           with urllib.request.urlopen(req, timeout=45) as r:
+            return r.status, json.loads(r.read().decode() or "{}")
           except urllib.error.HTTPError as e:
            body = e.read().decode() if e.fp else ""
            try:
             return e.code, json.loads(body or "{}")
            except Exception:
-            return e.code, {"message": body[:500]}
+            return e.code, {"message": body}
           except Exception as e:
            return 0, {"message": str(e)}
-         ACTIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
-         def current_run():
-          return api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}")
          time.sleep(8)
-         st, run_state = current_run()
-         if st != 200:
-          print(f"Could not verify workflow run status (HTTP {st}); cancellation withheld.")
-          sys.exit(0)
-         if int(run_state.get("run_attempt") or 1) != ATTEMPT:
-          print("Run attempt changed while the Failure Guard was starting; cancellation withheld.")
-          sys.exit(0)
-         if run_state.get("status") not in ACTIVE:
-          print(f"Run is no longer active (status={run_state.get('status')}); cancellation withheld.")
-          sys.exit(0)
-         if HEAD_SHA and str(run_state.get("head_sha") or "").lower() != HEAD_SHA:
-          print("Run head SHA does not match this workflow attempt; cancellation withheld.")
-          sys.exit(0)
-         print(f"Failure Guard active. Threshold = {TH} completed device failures at the same step; run attempt {ATTEMPT}.")
-         jobs = []
-         expected = None
-         complete_list = False
-         for page in range(1, 11):
-          st, payload = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?filter=latest&per_page=100&page={page}")
+         GUARD_STEP = "Failure Guard (cancel run if N consecutive devices fail at the same step)"
+         jobs, page = [], 1
+         while page <= 10:
+          st, data = api("GET", f"/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100&page={page}")
           if st != 200:
-           print(f"Could not list current-attempt jobs (HTTP {st}); cancellation withheld.")
+           print(f"Could not list jobs (status {st}). Skipping cancel.")
            sys.exit(0)
-          chunk = payload.get("jobs") or []
-          jobs.extend(chunk)
-          if expected is None:
-           try: expected = int(payload.get("total_count") or 0)
-           except Exception: expected = 0
-          if (expected and len(jobs) >= expected) or len(chunk) < 100:
-           complete_list = True
+          jobs += data.get("jobs") or []
+          if len(jobs) >= data.get("total_count", 0):
            break
-         if not complete_list:
-          print("Job list was truncated at the safety page cap; cancellation withheld.")
-          sys.exit(0)
-         failed_by_step = defaultdict(list)
+          page += 1
+         # finished device jobs in finishing order; this job is still running, so it counts as the newest one
+         done = []
          for job in jobs:
-          # The endpoint is filtered to the latest attempt; use run_attempt too when GitHub supplies it.
-          job_attempt = job.get("run_attempt")
-          if job_attempt is not None and int(job_attempt) != ATTEMPT:
+          mine = (job.get("name") or "") == ME and job.get("status") != "completed"
+          if not mine and job.get("conclusion") not in ("success", "failure", "timed_out"):
            continue
-          status = str(job.get("status") or "").lower()
-          conclusion = str(job.get("conclusion") or "").lower()
-          # Do not count jobs cancelled by another guard or by GitHub. An in-progress job is eligible
-          # only when its failed step is already recorded (the guard itself keeps the job in progress).
-          if status == "completed" and conclusion not in ("failure", "timed_out"):
-           continue
-          if status not in ("completed", "in_progress"):
-           continue
-          jname = job.get("name") or ""
-          for step in (job.get("steps") or []):
-           if str(step.get("conclusion") or "").lower() in ("failure", "timed_out"):
-            sname = (step.get("name") or "").strip()
-            if sname and sname != "Failure Guard (cancel run if N consecutive devices fail at the same step)":
-             failed_by_step[sname].append(jname)
-         trigger_step = None
-         trigger_jobs = []
-         for step_name, job_names in failed_by_step.items():
-          unique_jobs = list(dict.fromkeys(job_names))
-          print(f"  Step '{step_name}': {len(unique_jobs)} failed device job(s) -> {unique_jobs[:8]}{'...' if len(unique_jobs)>8 else ''}")
-          if len(unique_jobs) >= TH:
-           trigger_step = step_name
-           trigger_jobs = unique_jobs
-           break
-         if not trigger_step:
-          print(f"No step has reached the threshold of {TH} actual failures in this run attempt. Continuing.")
-          sys.exit(0)
-         # Re-check the run immediately before cancellation. This makes stale job data, completed runs,
-         # and attempt transitions fail closed rather than cancelling a newer or already-finished run.
-         st, latest = current_run()
-         if st != 200 or int(latest.get("run_attempt") or 1) != ATTEMPT or latest.get("status") not in ACTIVE:
-          print("Run changed or finished during the guard check; cancellation withheld.")
-          sys.exit(0)
-         if HEAD_SHA and str(latest.get("head_sha") or "").lower() != HEAD_SHA:
-          print("Run SHA changed during the guard check; cancellation withheld.")
+          bad = {(s.get("name") or "").strip() for s in (job.get("steps") or []) if s.get("conclusion") == "failure"}
+          bad.discard(GUARD_STEP)
+          bad.discard("")
+          done.append(("9999" if mine else (job.get("completed_at") or ""), job.get("name") or "", bad))
+         done.sort(key=lambda d: d[0])
+         last = done[-TH:]
+         common = set.intersection(*[d[2] for d in last]) if len(last) >= TH else set()
+         cancel = bool(common)
+         trigger_step = sorted(common)[0] if common else None
+         if not cancel:
+          print(f"The last {TH} finished devices did not all fail at the same step. Continuing.")
           sys.exit(0)
          print("=" * 60)
-         print(f"CANCEL TRIGGERED: {len(trigger_jobs)} devices failed at step '{trigger_step}' (threshold={TH}, attempt={ATTEMPT})")
+         print(f"CANCEL TRIGGERED: the last {TH} devices all failed at step '{trigger_step}'")
          print("=" * 60)
          st, res = api("POST", f"/repos/{REPO}/actions/runs/{RUN_ID}/cancel")
          if st in (202, 200):
-          print("Workflow Failure Guard successfully requested cancellation.")
-         elif st == 409:
-          print("Run was already completing/cancelled; no further action needed.")
+          print("Successfully requested cancellation of the workflow run.")
          else:
           print(f"Cancel request returned status {st}: {res}")
       - name: Keep Runner Alive

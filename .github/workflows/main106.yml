@@ -1,5 +1,5 @@
 # PHASE 1-5 + Privacy OOBE dismiss + Avast (avstxsmrt) download/Keep/install/open flow + WSL popup guard (2026-12-20)
-# v3.4: avst1xsmrt links (2-page Start Download / Download Avast One gate, mouse + TAB backup) share the avstxsmrt Keep/install/open/scan flow. v3.3: Avast scan + resolve sweeps.
+# v3.5: Locale step no longer leaks w32tm/tzutil exit code (fixed exit code 1 with masking ON). v3.4: avst1xsmrt links (2-page Start Download / Download Avast One gate, mouse + TAB backup) share the avstxsmrt Keep/install/open/scan flow. v3.3: Avast scan + resolve sweeps.
 # v3.1: the 4 Win11-ARM-only helper steps (Privacy OOBE, Gate, WSL/Terminal block, Pre-Edge close) are gated to matrix.os == 'windows-11-arm'
 #       and are continue-on-error; mouse-automation Python deps now install once for ALL runners in their own step before Setup Auto-Downloader.
 # Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
@@ -3666,10 +3666,13 @@ jobs:
          $region  = $env:PROXY_REGION
          $realIp  = $env:PROXY_REAL_IP
          $tzIana  = $env:TIMEZONE_IANA
+         if (-not $locale) { $locale = "en-US" }
+         if (-not $realIp -or $realIp -eq "0.0.0.0") { $realIp = "n/a (no-verify / not probed)" }
+         $locParts = @($city, $region, $country) | Where-Object { $_ }
          Write-Host "============================================================" -ForegroundColor Cyan
          Write-Host " OS-Level Locale & Fingerprint Alignment Engine Active" -ForegroundColor Cyan
          Write-Host " Real Proxy IP   : $realIp" -ForegroundColor Gray
-         Write-Host " Location        : $city, $region, $country" -ForegroundColor Gray
+         Write-Host " Location        : $($locParts -join ', ')" -ForegroundColor Gray
          Write-Host " IANA Timezone   : $tzIana" -ForegroundColor Gray
          Write-Host " Windows TZ      : $tz" -ForegroundColor Gray
          Write-Host " Windows Locale  : $locale" -ForegroundColor Gray
@@ -3682,7 +3685,8 @@ jobs:
              } catch {
                  Write-Host "[Locale] WARNING: Could not set timezone '$tz': $_" -ForegroundColor Yellow
                  try {
-                     tzutil /s "$tz"
+                     & tzutil.exe /s "$tz"
+                     if ($LASTEXITCODE -ne 0) { throw "tzutil exit code $LASTEXITCODE" }
                      Write-Host "[Locale] Timezone set via tzutil: $tz" -ForegroundColor Green
                  } catch {
                      Write-Host "[Locale] tzutil also failed. Skipping timezone change." -ForegroundColor Red
@@ -3738,12 +3742,20 @@ jobs:
              Write-Host "[Locale] WARNING: Set-WinUserLanguageList failed: $_" -ForegroundColor Yellow
          }
          try {
-             w32tm /resync /force 2>&1 | Out-Null
-             Write-Host "[Locale] System clock synced via w32tm." -ForegroundColor Green
+             $w32 = Get-Service -Name w32time -ErrorAction SilentlyContinue
+             if ($w32 -and $w32.Status -ne "Running") { Start-Service -Name w32time -ErrorAction SilentlyContinue }
+             $null = & w32tm.exe /resync /force 2>&1
+             if ($LASTEXITCODE -eq 0) {
+                 Write-Host "[Locale] System clock synced via w32tm." -ForegroundColor Green
+             } else {
+                 Write-Host "[Locale] w32tm resync returned exit code $LASTEXITCODE (non-critical, ignored)." -ForegroundColor DarkGray
+             }
          } catch {
-             Write-Host "[Locale] w32tm sync failed (non-critical)." -ForegroundColor DarkGray
+             Write-Host "[Locale] w32tm sync failed (non-critical): $_" -ForegroundColor DarkGray
          }
+         $global:LASTEXITCODE = 0
          Write-Host "[Locale] All locale adjustments applied for OS." -ForegroundColor Green
+         exit 0
       - name: "Get shared Getscreen installer"
         if: env.LIVE_SKIP != '1'
         continue-on-error: true

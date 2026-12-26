@@ -2014,6 +2014,7 @@ jobs:
           if not isinstance(tag_result, dict) or not tag_result.get("ok"):
            detail = tag_result.get("error", "Worker did not confirm the per-job dashboard link") if isinstance(tag_result, dict) else "invalid Worker response"
            print("::warning::Could not register this job's effective dashboard link: " + str(detail))
+         out["LIVE_HOSTS"] = ",".join(h for h in (plan.get("short_hosts") or []) if re.fullmatch(r"[a-z0-9.:-]+", str(h)))
          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
           for k, v in out.items():
            fh.write("%s=%s\n" % (k, v))
@@ -4055,16 +4056,19 @@ jobs:
              Set-ItemProperty -Path $edgePolicy -Name "DownloadRestrictions" -Value 0
          }
          Set-ItemProperty -Path $edgePolicy -Name "TranslateEnabled" -Value 0
-         if ($env:TARGET_URL -match '[?&]rid=' -or $env:TARGET_URL -match '^https?://[^/?#]+\.(pages\.dev|vercel\.app|netlify\.app|workers\.dev)(?=[/?#]|$)') {
-             $parts = $env:TARGET_URL -split '#', 2
-             $pieces = $parts[0] -split '\?', 2
+         # rid / job / gr belong to OUR short links only; the list of domains comes from the Worker
+         $linkHost = ''; try { $linkHost = ([uri]$env:TARGET_URL).Authority.ToLower() } catch {}
+         $hosts = @($env:LIVE_HOSTS -split ',' | Where-Object { $_ })
+         $isShort = if ($hosts.Count) { $hosts -contains $linkHost } else { $env:TARGET_URL -match '[?&]rid=' }
+         if ($isShort) {
+             # no '#...' part: the browser would carry it over to the destination
+             $pieces = ($env:TARGET_URL -split '#', 2)[0] -split '\?', 2
              $query = @()
              if ($pieces.Count -gt 1) { $query = @($pieces[1] -split '&' | Where-Object { $_ -and $_ -notmatch '^(rid|job|gr)=' }) }
              $query += "rid=$env:GITHUB_RUN_NUMBER"
              $query += "job=$env:JOB_NUM"
              $query += "gr=$env:GITHUB_RUN_ID"
              $env:TARGET_URL = $pieces[0] + "?" + ($query -join "&")
-             if ($parts.Count -gt 1) { $env:TARGET_URL += "#" + $parts[1] }
          }
          $useProxy    = $env:USE_PROXY -eq "true"
          $proxyType   = $env:PROXY_TYPE

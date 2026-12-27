@@ -177,7 +177,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Manual'
+        default: 'France'
       fallback_country:
         description: 'Fallback Country'
         required: true

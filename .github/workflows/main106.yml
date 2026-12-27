@@ -3773,6 +3773,40 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: getscreen-msi
+      - name: Prefer the existing runneradmin desktop for Getscreen
+        if: env.LIVE_SKIP != '1' && runner.environment == 'github-hosted' && runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $os = Get-CimInstance -ClassName Win32_OperatingSystem
+            if ($os.ProductType -ne 3) {
+              Write-Host "This OS is outside the Windows Server scope. Leaving RDP unchanged."
+              return
+            }
+            $user = (Get-CimInstance -ClassName Win32_ComputerSystem).UserName
+            if (($user -split '\\')[-1] -ne 'runneradmin') {
+              Write-Warning 'No runneradmin console detected. Leaving session selection unchanged.'
+              return
+            }
+            $settings = @{
+              Namespace = 'root/cimv2/TerminalServices'
+              ClassName = 'Win32_TerminalServiceSetting'
+            }
+            $ts = Get-CimInstance @settings
+            if ($null -eq $ts) { throw 'Remote Desktop settings unavailable.' }
+            if ($ts.AllowTSConnections -eq 1) {
+              $argsRdp = @{ AllowTSConnections = [uint32]0; ModifyFirewallException = [uint32]0 }
+              $result = Invoke-CimMethod -InputObject $ts -MethodName SetAllowTSConnections -Arguments $argsRdp
+              if ($result.ReturnValue -ne 0) { throw "SetAllowTSConnections returned $($result.ReturnValue)" }
+            }
+            $verified = Get-CimInstance @settings
+            if ($verified.AllowTSConnections -ne 0) { throw 'New RDP sessions are still allowed or status is unavailable.' }
+            Write-Host '[Getscreen] Verified runneradmin console and new RDP connections disabled.'
+          } catch {
+            Write-Warning "Getscreen may still show its session picker. $($_.Exception.Message)"
+          }
       - name: Install and Start Getscreen.me (Windows)
         if: env.LIVE_SKIP != '1'
         shell: pwsh

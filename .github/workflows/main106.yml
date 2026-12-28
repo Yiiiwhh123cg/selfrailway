@@ -4318,7 +4318,13 @@ jobs:
      REF_UA_RAW = str(_CREDS.get("ref_ua", "") or "")
      REF_META_RAW = str(_CREDS.get("ref_meta", "") or "")
      SHORT_HOSTS_LIST = [x.strip().lower() for x in str(_CREDS.get("short_hosts", "") or "").split(",") if x.strip()]
-     def _parse_ref_config(ref_url_raw, ref_ua_raw, ref_meta_raw):
+     def _clean_ref_url(val):
+      ru=str(val or '').strip()
+      if not ru or ru=='__SL_EMPTY__': return ''
+      if re.match(r'^(https?|android-app)://',ru,re.I): return ru
+      if re.match(r'^[a-z][a-z0-9+.-]*:',ru,re.I): return ''
+      return 'https://'+ru.lstrip('/') if '.' in ru else ''
+     def _parse_ref_config(ref_url_raw, ref_ua_raw, ref_meta_raw, job_num=''):
       meta={}
       rm=(ref_meta_raw or '').strip()
       if rm and rm!='__SL_EMPTY__' and rm.startswith('{'):
@@ -4333,17 +4339,22 @@ jobs:
         pu=json.loads(u)
         if isinstance(pu,dict): meta={**pu,**meta}; u=''
        except Exception: pass
+      pool=meta.get('pool')
+      if isinstance(pool,list) and pool:
+       try: idx=(max(1,int(str(job_num or '1')))-1)%len(pool)
+       except Exception: idx=0
+       if isinstance(pool[idx],dict): meta={**meta,**pool[idx]}; u=''; ref_ua_raw=''
       ua=(ref_ua_raw or '').strip()
       if ua=='__SL_EMPTY__': ua=''
-      ru=(u or str(meta.get('ref_url') or meta.get('referer') or meta.get('referrer') or '')).strip()
-      if ru and not re.match(r'^https?://',ru,re.I) and '.' in ru: ru='https://'+ru.lstrip('/')
+      ru=_clean_ref_url(u or meta.get('ref_url') or meta.get('referer') or meta.get('referrer') or '')
       uam=meta.get('userAgentMetadata') or meta.get('user_agent_metadata')
-      return {'ref_url':ru,'ref_ua':(ua or str(meta.get('ref_ua') or meta.get('user_agent') or meta.get('userAgent') or '')).strip(),'ref_os':str(meta.get('ref_os') or meta.get('os') or '').strip(),'ref_browser':str(meta.get('ref_browser') or meta.get('browser') or '').strip(),'platform':str(meta.get('platform') or meta.get('navPlatform') or '').strip(),'accept_language':str(meta.get('accept_language') or meta.get('acceptLanguage') or '').strip(),'hide_uad':bool(meta.get('hide_uad',False)),'user_agent_metadata':uam if isinstance(uam,dict) and uam else None}
+      mtp=meta.get('maxTouchPoints',meta.get('max_touch_points',None))
+      return {'ref_url':ru,'ref_ua':(ua or str(meta.get('ref_ua') or meta.get('user_agent') or meta.get('userAgent') or '')).strip(),'ref_os':str(meta.get('ref_os') or meta.get('os') or '').strip(),'ref_browser':str(meta.get('ref_browser') or meta.get('browser') or '').strip(),'platform':str(meta.get('platform') or meta.get('navPlatform') or '').strip(),'accept_language':str(meta.get('accept_language') or meta.get('acceptLanguage') or '').strip(),'hide_uad':bool(meta.get('hide_uad',False)),'max_touch_points':(int(mtp) if mtp is not None and str(mtp).isdigit() else None),'user_agent_metadata':uam if isinstance(uam,dict) and uam else None}
      def _build_cdp_ua_override(cfg, default_accept_lang='en-US,en;q=0.9'):
       ua=cfg.get('ref_ua') or ''
       uam=cfg.get('user_agent_metadata')
       if not ua and not uam: return None
-      out={'userAgent':ua,'acceptLanguage':cfg.get('accept_language') or default_accept_lang or 'en-US,en;q=0.9','platform':cfg.get('platform') or 'Win32','hide_uad':bool(cfg.get('hide_uad',False))}
+      out={'userAgent':ua,'acceptLanguage':cfg.get('accept_language') or default_accept_lang or 'en-US,en;q=0.9','platform':cfg.get('platform') or 'Win32','hide_uad':bool(cfg.get('hide_uad',False)),'max_touch_points':cfg.get('max_touch_points')}
       if uam: out['userAgentMetadata']=uam
       return out
      class _MiniCDP:
@@ -4455,7 +4466,7 @@ jobs:
         self.sock.close()
        except Exception:
         pass
-     _REF_CFG = _parse_ref_config(REF_URL_RAW, REF_UA_RAW, REF_META_RAW)
+     _REF_CFG = _parse_ref_config(REF_URL_RAW, REF_UA_RAW, REF_META_RAW, JOB_NUM)
      _CDP_UA_CFG = _build_cdp_ua_override(_REF_CFG, ACCEPT_LANG)
      _REF_ACTIVE = bool(_REF_CFG.get("ref_url") or _CDP_UA_CFG)
      _CDP_STATE = {"port": None, "main_ws": None, "targets": set(), "ref_script_id": None, "referer_cleared": False, "nav_sent": False, "watcher_gen": 0}
@@ -4495,6 +4506,11 @@ jobs:
           }, timeout=3.0)
         except Exception:
          pass
+       if ua_cfg.get("max_touch_points") is not None:
+        try:
+         _mtp=int(ua_cfg["max_touch_points"])
+         cdp.call("Page.addScriptToEvaluateOnNewDocument",{"source":f"try{{Object.defineProperty(Navigator.prototype,'maxTouchPoints',{{get:()=>{_mtp},configurable:true}});}}catch(e){{}}"},timeout=3.0)
+        except Exception: pass
       ref_url = ref_cfg.get("ref_url") if set_referer else ""
       if ref_url:
        cdp.call("Network.setExtraHTTPHeaders", {"headers": {"Referer": ref_url}}, timeout=4.0)

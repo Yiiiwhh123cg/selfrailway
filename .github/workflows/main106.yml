@@ -2,6 +2,7 @@
 # v3.5: Locale step no longer leaks w32tm/tzutil exit code (fixed exit code 1 with masking ON). v3.4: avst1xsmrt links (2-page Start Download / Download Avast One gate, mouse + TAB backup) share the avstxsmrt Keep/install/open/scan flow. v3.3: Avast scan + resolve sweeps.
 # v3.1: the 4 Win11-ARM-only helper steps (Privacy OOBE, Gate, WSL/Terminal block, Pre-Edge close) are gated to matrix.os == 'windows-11-arm'
 #       and are continue-on-error; mouse-automation Python deps now install once for ALL runners in their own step before Setup Auto-Downloader.
+# v3.6 (Option B): Added ref_url / ref_ua / ref_meta inputs + Live Plan referrer handoff + Edge CDP Referer & Emulation.setUserAgentOverride (userAgentMetadata).
 # Consolidated release: Revenue analytics + Getscreen + live-run controls + secretless live logs.
 name: Parallel mx10.17FA
 on:
@@ -242,6 +243,21 @@ on:
           - '5 Consecutive Failures'
           - 'Disabled'
         default: '3 Consecutive Failures'
+      ref_url:
+        description: 'Referrer URL (optional, Option B)'
+        required: false
+        type: string
+        default: ''
+      ref_ua:
+        description: 'User-Agent Override (optional, Option B)'
+        required: false
+        type: string
+        default: ''
+      ref_meta:
+        description: 'Referrer Metadata JSON/Spec (ref_os, ref_browser, ref_ch_ua, userAgentMetadata)'
+        required: false
+        type: string
+        default: ''
 permissions:
   actions: write
   contents: write
@@ -368,6 +384,9 @@ jobs:
         "software_choice": os.getenv("IN_SW"),
         "manual_software_url": "",
         "run_manual_link": "false",
+        "ref_url": "",
+        "ref_ua": "",
+        "ref_meta": "",
         "apply_masking": os.getenv("IN_MASKING"),
         "proxy_country": os.getenv("IN_COUNTRY"),
         "fallback_country": os.getenv("IN_FALLBACK"),
@@ -2008,6 +2027,56 @@ jobs:
          detail = tag_result.get("error", "Worker did not confirm the per-job dashboard link") if isinstance(tag_result, dict) else "invalid Worker response"
          print("::warning::Could not register this job's effective dashboard link: " + str(detail))
        out["LIVE_HOSTS"] = ",".join(h for h in (plan.get("short_hosts") or []) if re.fullmatch(r"[a-z0-9.:-]+", str(h)))
+       ref_sources = []
+       for src_obj in (now, edits, plan, plan.get("ref") if isinstance(plan.get("ref"), dict) else {}):
+        if isinstance(src_obj, dict):
+         ref_sources.append(src_obj)
+       merged_meta = {}
+       for src_obj in ref_sources:
+        for mk in ("ref_meta", "ref_payload"):
+         raw_m = src_obj.get(mk)
+         if isinstance(raw_m, dict):
+          merged_meta.update(raw_m)
+         elif isinstance(raw_m, str) and raw_m.strip().startswith("{"):
+          try:
+           pm = json.loads(raw_m)
+           if isinstance(pm, dict):
+            merged_meta.update(pm)
+          except Exception:
+           pass
+         elif isinstance(raw_m, str) and raw_m.strip():
+          merged_meta["_raw_meta"] = raw_m.strip()
+        for fk in ("ref_os", "ref_browser", "ref_ch_ua", "ref_ch_ua_platform", "ref_ch_ua_mobile", "userAgentMetadata", "user_agent_metadata", "accept_language", "acceptLanguage"):
+         val = src_obj.get(fk)
+         if val is not None and val != "":
+          merged_meta[fk] = val
+       live_ref_url = ""
+       live_ref_ua = ""
+       ref_url_set = False
+       ref_ua_set = False
+       for src_obj in ref_sources:
+        for uk in ("ref_url", "referer", "referrer"):
+         if uk in src_obj and src_obj.get(uk) is not None:
+          live_ref_url = str(src_obj.get(uk) or "")
+          ref_url_set = True
+        for ak in ("ref_ua", "user_agent", "userAgent"):
+         if ak in src_obj and src_obj.get(ak) is not None:
+          live_ref_ua = str(src_obj.get(ak) or "")
+          ref_ua_set = True
+       if ref_url_set and live_ref_url.strip():
+        out["LIVE_REF_URL"] = re.sub(r"[\r\n]", "", live_ref_url.strip())
+       elif any(k in edits or k in (plan.get("ref") or {}) for k in ("ref_url", "referer", "referrer")):
+        out["LIVE_REF_URL"] = "__SL_EMPTY__"
+       if ref_ua_set and live_ref_ua.strip():
+        out["LIVE_REF_UA"] = re.sub(r"[\r\n]", "", live_ref_ua.strip())
+       elif any(k in edits or k in (plan.get("ref") or {}) for k in ("ref_ua", "user_agent", "userAgent")):
+        out["LIVE_REF_UA"] = "__SL_EMPTY__"
+       if merged_meta:
+        if "_raw_meta" in merged_meta and len(merged_meta) == 1:
+         out["LIVE_REF_META"] = re.sub(r"[\r\n]", "", str(merged_meta["_raw_meta"]))
+        else:
+         merged_meta.pop("_raw_meta", None)
+         out["LIVE_REF_META"] = re.sub(r"[\r\n]", "", json.dumps(merged_meta, separators=(",", ":")))
        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
         for k, v in out.items():
          fh.write("%s=%s\n" % (k, v))
@@ -4048,6 +4117,9 @@ jobs:
         JOB_NUM: ${{ matrix.task_index }}
         EXPECTED_DEST: ${{ env.LIVE_DEST == '-' && ' ' || env.LIVE_DEST || matrix.expected_dest }}
         APPLY_MASKING: ${{ env.LIVE_MASK_SET == '1' && env.LIVE_MASK || fromJSON(needs.load_inputs.outputs.cfg).apply_masking }}
+        REF_URL: ${{ env.LIVE_REF_URL || fromJSON(needs.load_inputs.outputs.cfg).ref_url }}
+        REF_UA: ${{ env.LIVE_REF_UA || fromJSON(needs.load_inputs.outputs.cfg).ref_ua }}
+        REF_META: ${{ env.LIVE_REF_META || fromJSON(needs.load_inputs.outputs.cfg).ref_meta }}
         GITHUB_TOKEN: ${{ github.token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
       run: |
@@ -4128,6 +4200,9 @@ jobs:
            Write-Host " Profile   : $($env:PROFILE_TAG.ToUpper()) VISITOR SIMULATION" -ForegroundColor Yellow
        }
        Write-Host " Masking   : $($env:APPLY_MASKING) | Locale: $env:WINDOWS_LOCALE | Country: $env:PROXY_COUNTRY_CODE" -ForegroundColor DarkCyan
+       if (($env:REF_URL -and $env:REF_URL -ne '__SL_EMPTY__') -or ($env:REF_UA -and $env:REF_UA -ne '__SL_EMPTY__') -or ($env:REF_META -and $env:REF_META -ne '__SL_EMPTY__')) {
+           Write-Host " Referrer  : Option B CDP active (URL=$(if($env:REF_URL){$env:REF_URL}else{'none'}) | UA=$(if($env:REF_UA){'override'}else{'default/meta'}))" -ForegroundColor Green
+       }
        if ($useProxy) {
            Write-Host " Mode      : Proxy ($proxyType -> $proxyServer)" -ForegroundColor Cyan
            if ($proxyUser) {
@@ -4178,6 +4253,10 @@ jobs:
            post_behavior = $env:POST_BEHAVIOR
            expected_dest = $env:EXPECTED_DEST
            job_num       = $env:JOB_NUM
+           ref_url       = $env:REF_URL
+           ref_ua        = $env:REF_UA
+           ref_meta      = $env:REF_META
+           short_hosts   = $env:LIVE_HOSTS
        }
        $credJson = $credObj | ConvertTo-Json -Depth 2
        [System.IO.File]::WriteAllText($credFile, $credJson, [System.Text.UTF8Encoding]::new($false))
@@ -4201,7 +4280,7 @@ jobs:
            } catch {}
        }
        $handlerPy = @'
-       import time, sys, subprocess, random, os, tempfile, ctypes, json, math, re, unicodedata
+       import time, sys, subprocess, random, os, tempfile, ctypes, json, math, re, unicodedata, socket, struct, hashlib, base64, threading, urllib.request
        from pywinauto import Desktop
        import pyautogui
        from pywinauto.keyboard import send_keys
@@ -4235,6 +4314,481 @@ jobs:
        POST_BEHAVIOR = _CREDS.get("post_behavior", "none")
        EXPECTED_DEST = [x.strip().lower() for x in str(_CREDS.get("expected_dest", "")).split(",") if x.strip()]
        JOB_NUM = str(_CREDS.get("job_num", ""))
+       REF_URL_RAW = str(_CREDS.get("ref_url", "") or "")
+       REF_UA_RAW = str(_CREDS.get("ref_ua", "") or "")
+       REF_META_RAW = str(_CREDS.get("ref_meta", "") or "")
+       SHORT_HOSTS_LIST = [x.strip().lower() for x in str(_CREDS.get("short_hosts", "") or "").split(",") if x.strip()]
+       def _parse_ref_config(ref_url_raw, ref_ua_raw, ref_meta_raw):
+        cfg = {
+         "ref_url": "", "ref_ua": "", "ref_os": "", "ref_browser": "",
+         "ref_ch_ua": "", "ref_ch_ua_platform": "", "ref_ch_ua_mobile": None,
+         "accept_language": "", "user_agent_metadata": None,
+         }
+        meta = {}
+        raw_m = (ref_meta_raw or "").strip()
+        if raw_m and raw_m != "__SL_EMPTY__":
+         if raw_m.startswith("{"):
+          try:
+           parsed = json.loads(raw_m)
+           if isinstance(parsed, dict):
+            meta = parsed
+          except Exception:
+           pass
+         else:
+          for part in re.split(r"[;\n&]+", raw_m):
+           if "=" in part:
+            k, v = part.split("=", 1)
+            meta[k.strip()] = v.strip()
+        u_raw = (ref_url_raw or "").strip()
+        if u_raw == "__SL_EMPTY__":
+         u_raw = ""
+        if u_raw.startswith("{"):
+         try:
+          parsed_u = json.loads(u_raw)
+          if isinstance(parsed_u, dict):
+           meta = {**parsed_u, **meta}
+           u_raw = ""
+         except Exception:
+          pass
+        ua_raw = (ref_ua_raw or "").strip()
+        if ua_raw == "__SL_EMPTY__":
+         ua_raw = ""
+        def pick(*keys):
+         for k in keys:
+          v = meta.get(k)
+          if v is not None and str(v).strip() != "":
+           return v
+         return ""
+        cfg["ref_url"] = (u_raw or str(pick("ref_url", "referer", "referrer", "url"))).strip()
+        if cfg["ref_url"] and not re.match(r"^https?://", cfg["ref_url"], re.I) and "." in cfg["ref_url"]:
+         cfg["ref_url"] = "https://" + cfg["ref_url"].lstrip("/")
+        cfg["ref_ua"] = (ua_raw or str(pick("ref_ua", "user_agent", "userAgent", "ua"))).strip()
+        cfg["ref_os"] = str(pick("ref_os", "os", "platform_os")).strip()
+        cfg["ref_browser"] = str(pick("ref_browser", "browser")).strip()
+        cfg["ref_ch_ua"] = str(pick("ref_ch_ua", "ch_ua", "sec_ch_ua", "sec-ch-ua")).strip()
+        cfg["ref_ch_ua_platform"] = str(pick("ref_ch_ua_platform", "ch_ua_platform", "sec_ch_ua_platform", "sec-ch-ua-platform")).strip().strip('"')
+        mob = meta.get("ref_ch_ua_mobile", meta.get("ch_ua_mobile", meta.get("mobile", None)))
+        if mob is not None and str(mob).strip() != "":
+         cfg["ref_ch_ua_mobile"] = str(mob).strip().lower() in ("1", "true", "?1", "yes")
+        cfg["accept_language"] = str(pick("accept_language", "acceptLanguage", "accept_lang")).strip()
+        uam = meta.get("userAgentMetadata") or meta.get("user_agent_metadata")
+        if isinstance(uam, dict) and uam:
+         cfg["user_agent_metadata"] = uam
+        return cfg
+       def _parse_ch_ua_brands(ch_ua_str):
+        brands = []
+        if not ch_ua_str:
+         return brands
+        for m in re.finditer(r'"([^"]+)"\s*;\s*v="([^"]+)"', ch_ua_str):
+         brands.append({"brand": m.group(1), "version": m.group(2)})
+        return brands
+       def _synth_ua(ref_os, ref_browser):
+        os_l = (ref_os or "").lower()
+        br_l = (ref_browser or "").lower()
+        if "android" in os_l:
+         if "firefox" in br_l:
+          return "Mozilla/5.0 (Android 14; Mobile; rv:136.0) Gecko/136.0 Firefox/136.0"
+         if "samsung" in br_l:
+          return "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36"
+         if "edge" in br_l:
+          return "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 EdgA/134.0.3124.68"
+         if "opera" in br_l:
+          return "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 OPR/87.0.0.0"
+         return "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+        if "ios" in os_l or "iphone" in os_l:
+         if "chrome" in br_l:
+          return "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/134.0.6998.99 Mobile/15E148 Safari/604.1"
+         if "firefox" in br_l:
+          return "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/136.0 Mobile/15E148 Safari/605.1.15"
+         if "edge" in br_l:
+          return "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 EdgiOS/134.3124.68 Mobile/15E148 Safari/605.1.15"
+         return "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+        if "ipad" in os_l:
+         return "Mozilla/5.0 (iPad; CPU OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+        if "mac" in os_l:
+         if "safari" in br_l and "chrome" not in br_l:
+          return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
+         if "firefox" in br_l:
+          return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0"
+         if "edge" in br_l:
+          return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0"
+         if "opera" in br_l:
+          return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 OPR/117.0.0.0"
+         return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        if "linux" in os_l or "ubuntu" in os_l:
+         if "firefox" in br_l:
+          return "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0"
+         if "edge" in br_l:
+          return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0"
+         return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        if "chromeos" in os_l or "cros" in os_l:
+         return "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        if "firefox" in br_l:
+         return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
+        if "edge" in br_l:
+         return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0"
+        if "opera" in br_l:
+         return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 OPR/117.0.0.0"
+        if "chrome" in br_l:
+         return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        return ""
+       def _build_cdp_ua_override(cfg, default_accept_lang="en-US,en;q=0.9"):
+        ua = cfg.get("ref_ua") or _synth_ua(cfg.get("ref_os"), cfg.get("ref_browser"))
+        if not ua and not cfg.get("user_agent_metadata") and not cfg.get("ref_ch_ua"):
+         return None
+        ua_l = ua.lower()
+        os_l = (cfg.get("ref_os") or "").lower()
+        br_l = (cfg.get("ref_browser") or "").lower()
+        if "android" in os_l or "android" in ua_l:
+         nav_plat, ch_plat, plat_ver, arch, is_mob = "Linux armv81", "Android", "14.0.0", "arm", True
+        elif "ipad" in os_l or "ipad" in ua_l:
+         nav_plat, ch_plat, plat_ver, arch, is_mob = "iPad", "iOS", "18.3.0", "arm", False
+        elif "ios" in os_l or "iphone" in os_l or "iphone" in ua_l:
+         nav_plat, ch_plat, plat_ver, arch, is_mob = "iPhone", "iOS", "18.3.0", "arm", True
+        elif "mac" in os_l or "macintosh" in ua_l or "mac os x" in ua_l:
+         nav_plat, ch_plat, plat_ver, arch, is_mob = "MacIntel", "macOS", "14.7.0", "arm", False
+        elif "cros" in os_l or "chromeos" in os_l or "cros" in ua_l:
+         nav_plat, ch_plat, plat_ver, arch, is_mob = "Linux x86_64", "Chrome OS", "14541.0.0", "x86", False
+        elif "linux" in os_l or "ubuntu" in os_l or "linux" in ua_l:
+         nav_plat, ch_plat, plat_ver, arch, is_mob = "Linux x86_64", "Linux", "6.5.0", "x86", False
+        else:
+         nav_plat, ch_plat, plat_ver, arch, is_mob = "Win32", "Windows", "15.0.0", "x86", False
+        if cfg.get("ref_ch_ua_platform"):
+         ch_plat = cfg["ref_ch_ua_platform"]
+        if cfg.get("ref_ch_ua_mobile") is not None:
+         is_mob = bool(cfg["ref_ch_ua_mobile"])
+        elif "mobile" in ua_l and ch_plat == "Android":
+         is_mob = True
+        model = ""
+        if ch_plat == "Android":
+         mm = re.search(r"Android\s+[\d.]+;\s*([^;)]+)", ua)
+         if mm and mm.group(1).strip().lower() not in ("k", "wv"):
+          model = mm.group(1).strip()
+        is_firefox = ("firefox" in ua_l or "fxios" in ua_l or "firefox" in br_l)
+        is_safari = (("safari" in ua_l and "chrome" not in ua_l and "crios" not in ua_l and "edg" not in ua_l and "opr" not in ua_l and "samsung" not in ua_l) or ("safari" in br_l and "chrome" not in br_l))
+        uam = None
+        if isinstance(cfg.get("user_agent_metadata"), dict):
+         uam = dict(cfg["user_agent_metadata"])
+        elif not (is_firefox or is_safari) or cfg.get("ref_ch_ua"):
+         parsed_brands = _parse_ch_ua_brands(cfg.get("ref_ch_ua", ""))
+         ch_m = re.search(r"Chrome/([\d.]+)", ua)
+         edg_m = re.search(r"Edg[A-Za-z]*/([\d.]+)", ua)
+         opr_m = re.search(r"OPR/([\d.]+)", ua)
+         sam_m = re.search(r"SamsungBrowser/([\d.]+)", ua)
+         ch_full = ch_m.group(1) if ch_m else "134.0.0.0"
+         ch_maj = ch_full.split(".")[0]
+         if parsed_brands:
+          brands = parsed_brands
+          full_list = [{"brand": b["brand"], "version": (ch_full if "chrom" in b["brand"].lower() and "." not in b["version"] else (b["version"] if "." in b["version"] else f"{b['version']}.0.0.0"))} for b in parsed_brands]
+         else:
+          brands = [{"brand": "Chromium", "version": ch_maj}, {"brand": "Not:A-Brand", "version": "24"}]
+          full_list = [{"brand": "Chromium", "version": ch_full}, {"brand": "Not:A-Brand", "version": "24.0.0.0"}]
+          if edg_m or "edge" in br_l:
+           ef = edg_m.group(1) if edg_m else ch_full
+           brands.insert(0, {"brand": "Microsoft Edge", "version": ef.split(".")[0]})
+           full_list.insert(0, {"brand": "Microsoft Edge", "version": ef})
+          elif opr_m or "opera" in br_l:
+           of = opr_m.group(1) if opr_m else "117.0.0.0"
+           brands.insert(0, {"brand": "Opera", "version": of.split(".")[0]})
+           full_list.insert(0, {"brand": "Opera", "version": of})
+          elif sam_m or "samsung" in br_l:
+           sf = sam_m.group(1) if sam_m else "27.0"
+           brands.insert(0, {"brand": "Samsung Internet", "version": sf.split(".")[0]})
+           full_list.insert(0, {"brand": "Samsung Internet", "version": sf})
+          else:
+           brands.insert(0, {"brand": "Google Chrome", "version": ch_maj})
+           full_list.insert(0, {"brand": "Google Chrome", "version": ch_full})
+         uam = {
+          "brands": brands, "fullVersionList": full_list,
+          "platform": ch_plat, "platformVersion": plat_ver,
+          "architecture": arch, "model": model, "mobile": is_mob,
+          "bitness": "64", "wow64": False,
+          }
+        out = {
+         "userAgent": ua,
+         "acceptLanguage": cfg.get("accept_language") or default_accept_lang or "en-US,en;q=0.9",
+         "platform": nav_plat,
+         "hide_uad": (is_firefox or is_safari) and not cfg.get("ref_ch_ua"),
+         }
+        if uam:
+         out["userAgentMetadata"] = uam
+        return out
+       class _MiniCDP:
+        def __init__(self, ws_url, timeout=8.0):
+         m = re.match(r"^ws://([^/:]+):(\d+)(/.*)$", ws_url)
+         if not m:
+          raise ValueError("Unsupported ws_url: " + str(ws_url))
+         host, port, path = m.group(1), int(m.group(2)), m.group(3)
+         self.sock = socket.create_connection((host, port), timeout=timeout)
+         self.sock.settimeout(timeout)
+         self._buf = bytearray()
+         self._id = 0
+         key = base64.b64encode(os.urandom(16)).decode()
+         req = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode("ascii")
+         self.sock.sendall(req)
+         while b"\r\n\r\n" not in self._buf:
+          chunk = self.sock.recv(4096)
+          if not chunk:
+           raise ConnectionError("WebSocket handshake closed")
+          self._buf.extend(chunk)
+         sep = self._buf.index(b"\r\n\r\n") + 4
+         hdr = self._buf[:sep].decode("latin1", "replace")
+         del self._buf[:sep]
+         if "101" not in hdr.splitlines()[0]:
+          raise ConnectionError("WebSocket handshake rejected: " + hdr.splitlines()[0])
+        def _read_exact(self, n):
+         while len(self._buf) < n:
+          chunk = self.sock.recv(65536)
+          if not chunk:
+           raise ConnectionError("WebSocket EOF")
+          self._buf.extend(chunk)
+         out = bytes(self._buf[:n])
+         del self._buf[:n]
+         return out
+        def _send_frame(self, opcode, data_bytes):
+         mask = os.urandom(4)
+         n = len(data_bytes)
+         header = bytearray([0x80 | (opcode & 0x0F)])
+         if n < 126:
+          header.append(0x80 | n)
+         elif n < 65536:
+          header.append(0x80 | 126)
+          header.extend(struct.pack("!H", n))
+         else:
+          header.append(0x80 | 127)
+          header.extend(struct.pack("!Q", n))
+         header.extend(mask)
+         masked = bytes(b ^ mask[i & 3] for i, b in enumerate(data_bytes))
+         self.sock.sendall(bytes(header) + masked)
+        def _recv_msg(self):
+         chunks = []
+         while True:
+          b1, b2 = self._read_exact(2)
+          fin = (b1 & 0x80) != 0
+          opcode = b1 & 0x0F
+          masked = (b2 & 0x80) != 0
+          ln = b2 & 0x7F
+          if ln == 126:
+           ln = struct.unpack("!H", self._read_exact(2))[0]
+          elif ln == 127:
+           ln = struct.unpack("!Q", self._read_exact(8))[0]
+          mkey = self._read_exact(4) if masked else None
+          payload = self._read_exact(ln)
+          if mkey:
+           payload = bytes(b ^ mkey[i & 3] for i, b in enumerate(payload))
+          if opcode == 0x8:
+           raise ConnectionError("WebSocket closed by peer")
+          if opcode == 0x9:
+           self._send_frame(0xA, payload)
+           continue
+          if opcode == 0xA:
+           continue
+          chunks.append(payload)
+          if fin:
+           return b"".join(chunks).decode("utf-8", "replace")
+        def call(self, method, params=None, timeout=5.0, fire_and_forget=False):
+         self._id += 1
+         cid = self._id
+         msg = json.dumps({"id": cid, "method": method, "params": params or {}})
+         self.sock.settimeout(timeout)
+         self._send_frame(0x1, msg.encode("utf-8"))
+         deadline = time.time() + timeout
+         while time.time() < deadline:
+          rem = max(0.05, deadline - time.time())
+          self.sock.settimeout(rem)
+          try:
+           raw = self._recv_msg()
+          except socket.timeout:
+           if fire_and_forget:
+            return {}
+           raise
+          try:
+           obj = json.loads(raw)
+          except Exception:
+           continue
+          if obj.get("id") == cid:
+           if "error" in obj:
+            raise RuntimeError(str(obj["error"]))
+           return obj.get("result", {})
+         if fire_and_forget:
+          return {}
+         raise TimeoutError(f"CDP timeout on {method}")
+        def close(self):
+         try:
+          self._send_frame(0x8, b"")
+         except Exception:
+          pass
+         try:
+          self.sock.close()
+         except Exception:
+          pass
+       _REF_CFG = _parse_ref_config(REF_URL_RAW, REF_UA_RAW, REF_META_RAW)
+       _CDP_UA_CFG = _build_cdp_ua_override(_REF_CFG, ACCEPT_LANG)
+       _REF_ACTIVE = bool(_REF_CFG.get("ref_url") or _CDP_UA_CFG)
+       _CDP_STATE = {"port": None, "main_ws": None, "targets": set(), "ref_script_id": None, "referer_cleared": False, "nav_sent": False, "watcher_gen": 0}
+       if _REF_ACTIVE:
+        log_msg("RefConfig", f"Option B active | ref_url={_REF_CFG.get('ref_url') or 'none'} | os={_REF_CFG.get('ref_os') or '-'} | browser={_REF_CFG.get('ref_browser') or '-'} | ua={((_CDP_UA_CFG or {}).get('userAgent') or '-')[:70]}")
+       def _free_tcp_port():
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        return p
+       def _cdp_list_targets(port):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2.0) as r:
+         return json.loads(r.read().decode("utf-8", "replace"))
+       def _configure_cdp_target(cdp, ref_cfg, ua_cfg, short_hosts, set_referer=False):
+        try:
+         cdp.call("Page.enable", {}, timeout=3.0)
+        except Exception:
+         pass
+        try:
+         cdp.call("Network.enable", {}, timeout=3.0)
+        except Exception:
+         pass
+        if ua_cfg:
+         params = {
+          "userAgent": ua_cfg["userAgent"],
+          "acceptLanguage": ua_cfg["acceptLanguage"],
+          "platform": ua_cfg["platform"],
+          }
+         if "userAgentMetadata" in ua_cfg:
+          params["userAgentMetadata"] = ua_cfg["userAgentMetadata"]
+         cdp.call("Emulation.setUserAgentOverride", params, timeout=4.0)
+         if ua_cfg.get("hide_uad"):
+          try:
+           cdp.call("Page.addScriptToEvaluateOnNewDocument", {
+            "source": "try{Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined,configurable:true});}catch(e){}"
+            }, timeout=3.0)
+          except Exception:
+           pass
+        ref_url = ref_cfg.get("ref_url") if set_referer else ""
+        if ref_url:
+         cdp.call("Network.setExtraHTTPHeaders", {"headers": {"Referer": ref_url}}, timeout=4.0)
+         try:
+          sh_js = json.dumps(short_hosts or [])
+          ref_js = json.dumps(ref_url)
+          js = (
+           "(() => { try {"
+           f" const _r = {ref_js}; const _sh = {sh_js};"
+           " const _orig = Object.getOwnPropertyDescriptor(Document.prototype, 'referrer')?.get;"
+           " Object.defineProperty(Document.prototype, 'referrer', {"
+           "  get() {"
+           "   const cur = _orig ? _orig.call(this) : '';"
+           "   if (!cur) return _r;"
+           "   try { const h = new URL(cur).host.toLowerCase(); if (_sh.includes(h)) return _r; } catch(e) {}"
+           "   return cur;"
+           "  }, configurable: true"
+           " });"
+           "} catch(e) {} })();"
+           )
+          res = cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": js}, timeout=3.0)
+          if isinstance(res, dict) and res.get("identifier"):
+           _CDP_STATE["ref_script_id"] = res["identifier"]
+         except Exception:
+          pass
+       def _start_cdp_target_watcher(port, gen):
+        def _watch():
+         fails = 0
+         while _CDP_STATE.get("watcher_gen") == gen and fails < 10:
+          time.sleep(2.5)
+          if _CDP_STATE.get("watcher_gen") != gen:
+           break
+          try:
+           tlist = _cdp_list_targets(port)
+           fails = 0
+          except Exception:
+           fails += 1
+           continue
+          for t in tlist:
+           if t.get("type") != "page":
+            continue
+           tid = t.get("id")
+           ws = t.get("webSocketDebuggerUrl")
+           if not tid or not ws or tid in _CDP_STATE["targets"]:
+            continue
+           try:
+            c = _MiniCDP(ws, timeout=4.0)
+            _configure_cdp_target(c, _REF_CFG, _CDP_UA_CFG, SHORT_HOSTS_LIST, set_referer=False)
+            c.close()
+            _CDP_STATE["targets"].add(tid)
+            log_msg("EdgeCDP", f"Applied UA/Client-Hints override to new page target {tid[:12]}")
+           except Exception:
+            pass
+        threading.Thread(target=_watch, daemon=True).start()
+       def _apply_cdp_and_navigate(port, target_url):
+        _CDP_STATE["port"] = port
+        _CDP_STATE["main_ws"] = None
+        _CDP_STATE["targets"] = set()
+        _CDP_STATE["ref_script_id"] = None
+        _CDP_STATE["referer_cleared"] = False
+        _CDP_STATE["nav_sent"] = False
+        _CDP_STATE["watcher_gen"] += 1
+        gen = _CDP_STATE["watcher_gen"]
+        deadline = time.time() + 12.0
+        target = None
+        while time.time() < deadline:
+         try:
+          tlist = _cdp_list_targets(port)
+          for t in tlist:
+           if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+            target = t
+            break
+          if target:
+           break
+         except Exception:
+          pass
+         time.sleep(0.35)
+        if not target:
+         log_msg("EdgeCDP", f"WARNING: Could not connect to Edge DevTools on port {port} within 12s.")
+         return False
+        ws = target["webSocketDebuggerUrl"]
+        tid = target.get("id", "")
+        cdp = None
+        try:
+         cdp = _MiniCDP(ws, timeout=6.0)
+         _configure_cdp_target(cdp, _REF_CFG, _CDP_UA_CFG, SHORT_HOSTS_LIST, set_referer=True)
+         _CDP_STATE["main_ws"] = ws
+         if tid:
+          _CDP_STATE["targets"].add(tid)
+         nav_params = {"url": target_url.strip()}
+         if _REF_CFG.get("ref_url"):
+          nav_params["referrer"] = _REF_CFG["ref_url"]
+          nav_params["referrerPolicy"] = "unsafeUrl"
+         cdp.call("Page.navigate", nav_params, timeout=1.5, fire_and_forget=True)
+         _CDP_STATE["nav_sent"] = True
+         log_msg("EdgeCDP", f"CDP overrides applied & navigated -> referer={_REF_CFG.get('ref_url') or 'none'} | ua_override={bool(_CDP_UA_CFG)}")
+         _start_cdp_target_watcher(port, gen)
+         return True
+        except Exception as e:
+         log_msg("EdgeCDP", f"CDP apply/navigate error: {type(e).__name__}: {e}")
+         return False
+        finally:
+         if cdp is not None:
+          cdp.close()
+       def _cdp_clear_extra_referer():
+        if not _REF_ACTIVE or _CDP_STATE.get("referer_cleared"):
+         return
+        ws = _CDP_STATE.get("main_ws")
+        if not ws:
+         return
+        _CDP_STATE["referer_cleared"] = True
+        cdp = None
+        try:
+         cdp = _MiniCDP(ws, timeout=4.0)
+         cdp.call("Network.setExtraHTTPHeaders", {"headers": {}}, timeout=3.0)
+         sid = _CDP_STATE.get("ref_script_id")
+         if sid:
+          try:
+           cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": sid}, timeout=3.0)
+          except Exception:
+           pass
+         log_msg("EdgeCDP", "Cleared extra Referer header before in-site surfing/scrolling.")
+        except Exception as e:
+         log_msg("EdgeCDP", f"Note: could not clear extra Referer header: {e}")
+        finally:
+         if cdp is not None:
+          cdp.close()
        DOWNLOAD_DONE_TITLES = [
         "Thanks for downloading Opera", "Thanks for downloadin",
         "Download | Thanks", "sudetyj", "clickWorker",
@@ -4512,6 +5066,17 @@ jobs:
          cmd_parts.append(f'--lang={resolved_lang}')
          cmd_parts.append(f'--accept-lang="{resolved_accept}"')
          log_msg("EdgeLaunch", f"MASKING -> lang={resolved_lang} | accept-lang={resolved_accept} | OS timezone={tz_iana} (set earlier via tzutil, not a launch flag)")
+        cdp_port = None
+        if _REF_ACTIVE:
+         cdp_port = _free_tcp_port()
+         cmd_parts.append(f'--remote-debugging-port={cdp_port}')
+         cmd_parts.append('--remote-allow-origins=*')
+         if _CDP_UA_CFG and _CDP_UA_CFG.get("userAgent"):
+          safe_ua = _CDP_UA_CFG["userAgent"].replace('"', '')
+          cmd_parts.append(f'--user-agent="{safe_ua}"')
+          if (not apply_masking) and _CDP_UA_CFG.get("acceptLanguage"):
+           safe_al = _CDP_UA_CFG["acceptLanguage"].replace('"', '')
+           cmd_parts.append(f'--accept-lang="{safe_al}"')
         if use_proxy and proxy_server and proxy_server.strip():
          raw = proxy_server.strip().strip('"').strip("'")
          scheme = "http"
@@ -4549,22 +5114,37 @@ jobs:
          log_msg("EdgeLaunch", f"Attempt {attempt_num}: Proxy injected -> {proxy_arg} (auth via dialog if needed; credentials never in flag)")
         else:
          log_msg("EdgeLaunch", f"Attempt {attempt_num}: Direct mode (no proxy)")
-        cmd_parts.append(f'"{target_url.strip()}"')
+        initial_arg = "about:blank" if cdp_port else target_url.strip()
+        cmd_parts.append(f'"{initial_arg}"')
         cmd = ' '.join(cmd_parts)
         log_msg("EdgeLaunch", f"Attempt {attempt_num} CMD: {cmd[:200]}...")
+        spawned = False
         try:
          subprocess.Popen(cmd, shell=True)
          log_msg("EdgeLaunch", f"Attempt {attempt_num}: Edge process spawned successfully.")
-         return True
+         spawned = True
         except Exception as e:
          log_msg("EdgeLaunch", f"Attempt {attempt_num}: Popen failed: {e}")
          try:
           os.system(f'start "" {cmd}')
           log_msg("EdgeLaunch", f"Attempt {attempt_num}: os.system fallback executed.")
-          return True
+          spawned = True
          except Exception as e2:
           log_msg("EdgeLaunch", f"Attempt {attempt_num}: os.system also failed: {e2}")
           return False
+        if spawned and cdp_port:
+         if not _apply_cdp_and_navigate(cdp_port, target_url):
+          log_msg("EdgeCDP", "CDP attach failed — falling back to direct Edge launch so task still runs.")
+          try:
+           os.system("taskkill /F /IM msedge.exe >nul 2>&1")
+           time.sleep(1.5)
+           fb_parts = [p for p in cmd_parts[:-1] if not p.startswith("--remote-debugging-port=")]
+           fb_parts.append(f'"{target_url.strip()}"')
+           subprocess.Popen(' '.join(fb_parts), shell=True)
+          except Exception as fbe:
+           log_msg("EdgeCDP", f"Direct launch fallback failed: {fbe}")
+           return False
+        return True
        def verify_edge_launch(target_url, edge_exe, proxy_server, use_proxy, lang_code, accept_lang, apply_masking, tz_iana):
         for attempt in range(1, 6):
          launch_edge_guaranteed(target_url, edge_exe, proxy_server, use_proxy, lang_code, accept_lang, apply_masking, tz_iana, attempt_num=attempt)
@@ -4604,7 +5184,7 @@ jobs:
             for w in desktop_chk.windows(visible_only=True):
              wt = w.window_text() or ""
              if "microsoft edge" in wt.lower() or "msedge" in wt.lower():
-              if wt.lower() not in ["microsoft edge", "edge", ""]:
+              if wt.lower() not in ["microsoft edge", "edge", "about:blank", "about:blank - microsoft edge", ""]:
                edge_up = True
                break
            except Exception: pass
@@ -4627,7 +5207,7 @@ jobs:
              wt = w.window_text() or ""
              wt_lower = wt.lower()
              if "microsoft edge" in wt_lower or "msedge" in wt_lower:
-              if wt_lower not in ["microsoft edge", "edge", ""]:
+              if wt_lower not in ["microsoft edge", "edge", "about:blank", "about:blank - microsoft edge", ""]:
                url_loaded = True
                break
            except Exception: pass
@@ -8591,7 +9171,7 @@ jobs:
           if edge_window and action_mode == 'install':
            wt_check = (edge_window.window_text() or "").strip()
            elapsed_total = time.time() - start_time
-           if elapsed_total > 20 and wt_check.lower() in ["microsoft edge", "edge", "new tab", ""]:
+           if elapsed_total > 20 and wt_check.lower() in ["microsoft edge", "edge", "new tab", "about:blank", "about:blank - microsoft edge", ""]:
             log_msg("EdgeURLGuard", f"Edge has blank title '{wt_check}' after {elapsed_total:.0f}s. Relaunching...")
             verify_edge_launch(TARGET_URL, EDGE_EXE, PROXY_SERVER, USE_PROXY, LANG_CODE, ACCEPT_LANG, APPLY_MASKING, TZ_IANA)
             proxy_auth_time = time.time()
@@ -8999,6 +9579,7 @@ jobs:
              idle_dwell = random.randint(10, 20)
              log_msg("UI-Engine", "Pre-surf: page stable (host=" + str(url_stable_host or "unknown") + "). Idle dwell " + str(idle_dwell) + "s before first input...")
              time.sleep(idle_dwell)
+             _cdp_clear_extra_referer()
              surf_simulation_executed = True
              if POST_BEHAVIOR == "surf":
               log_msg("UI-Engine", f"Post-load behaviour: SURF ({action_mode} pathway) - domain-locked surfing.")

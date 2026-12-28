@@ -242,6 +242,24 @@ on:
           - '5 Consecutive Failures'
           - 'Disabled'
         default: '3 Consecutive Failures'
+      qa_browser:
+        description: 'Attribution test browser'
+        required: false
+        type: choice
+        options:
+          - 'edge'
+          - 'chrome'
+        default: 'edge'
+      qa_source:
+        description: 'Attribution source (standard runs normal jobs, other choices run isolated tests only)'
+        required: false
+        type: choice
+        options:
+          - 'standard'
+          - 'direct'
+          - 'local-link'
+          - 'both'
+        default: 'standard'
 permissions:
   actions: write
   contents: write
@@ -251,7 +269,111 @@ env:
   WORKER_URL: ${{ vars.WORKER_URL || 'https://zero-trust.techxstudioyt.workers.dev' }}   # repository variable: change it to move to another Worker
 
 jobs:
+  attribution_check:
+    if: inputs.qa_source != 'standard' && inputs.qa_source != ''
+    runs-on: ${{ inputs.os_version }}
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Verify genuine navigation and synthetic campaign
+        shell: python
+        env:
+          QA_BROWSER: ${{ inputs.qa_browser || 'edge' }}
+          QA_SOURCE: ${{ inputs.qa_source || 'both' }}
+        run: |
+          """Run an isolated, real-browser attribution check on loopback."""
+          import json, os, platform, shutil, subprocess, tempfile, threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from pathlib import Path
+          from urllib.parse import parse_qs, urlsplit
+
+          browser = os.environ["QA_BROWSER"]
+          mode = os.environ["QA_SOURCE"]
+          if mode not in ("direct", "local-link", "both") or browser not in ("edge", "chrome"):
+              raise ValueError("Invalid test configuration")
+          binary = {"edge": "msedge", "chrome": "chrome"}[browser]
+          suffix = {"edge": "Microsoft/Edge/Application/msedge.exe",
+                    "chrome": "Google/Chrome/Application/chrome.exe"}[browser]
+          exe = shutil.which(binary) or next((str(p) for k in ("ProgramFiles(x86)", "ProgramFiles", "ProgramW6432")
+                                              if k in os.environ and (p := Path(os.environ[k]) / suffix).is_file()), None)
+          if not exe:
+              raise RuntimeError("Requested browser is unavailable")
+          print(platform.platform(), platform.machine(), browser)
+          class Probe(BaseHTTPRequestHandler):
+              timeout = 3
+              def handle(self):
+                  try:
+                      super().handle()
+                  except (ConnectionResetError, BrokenPipeError, TimeoutError):
+                      pass
+              def log_message(self, *args):
+                  pass
+              def do_GET(self):
+                  url = urlsplit(self.path)
+                  if self.server is destination and url.path == "/report":
+                      reports.append(parse_qs(url.query, keep_blank_values=True).get("value"))
+                      body = "ok"
+                  elif self.server is source and url.path == "/start":
+                      body = '<a href="/go">Test</a><script>document.links[0].click()</script>'
+                  elif self.server is source and url.path == "/go":
+                      self.send_response(302)
+                      self.send_header("Location", target + "/end?utm_source=github_actions&utm_medium=synthetic_test")
+                      self.end_headers()
+                      return
+                  elif self.server is destination and url.path == "/end":
+                      observations.append((self.headers.get("Referer", ""), parse_qs(url.query),
+                                           self.headers.get("User-Agent", "")))
+                      body = '<body><script>fetch("/report?value="+encodeURIComponent(document.referrer))</script></body>'
+                  else:
+                      self.send_error(404)
+                      return
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html")
+                  self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+                  self.send_header("Cache-Control", "no-store")
+                  self.end_headers()
+                  self.wfile.write(body.encode())
+                  if url.path == "/report":
+                      self.wfile.flush()
+                      done.set()
+
+          with ThreadingHTTPServer(("127.0.0.1", 0), Probe) as source, ThreadingHTTPServer(("127.0.0.1", 0), Probe) as destination:
+              for server in (source, destination):
+                  server.daemon_threads = False
+                  threading.Thread(target=server.serve_forever, daemon=True).start()
+              origin = "http://127.0.0.1:%d/" % source.server_port
+              target = "http://127.0.0.1:%d" % destination.server_port
+              for case in (["direct", "local-link"] if mode == "both" else [mode]):
+                  observations, reports, done = [], [], threading.Event()
+                  expected = origin if case == "local-link" else ""
+                  with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                      proc = subprocess.Popen([exe, "--headless=new", "--no-first-run", "--no-default-browser-check",
+                          "--disable-background-networking", "--user-data-dir=" + folder, "--disable-extensions",
+                          origin + ("start" if expected else "go")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      try:
+                          if not done.wait(30):
+                              raise RuntimeError(f"{case} missing JS report, requests={len(observations)}, exit={proc.poll()}")
+                      finally:
+                          proc.terminate()
+                          proc.wait(timeout=10)
+                  if len(observations) != 1:
+                      raise RuntimeError(f"{case} received {len(observations)} destination requests")
+                  ref, query, ua = observations[0]
+                  actual = "edge" if "Edg/" in ua else "chrome" if "Chrome/" in ua else "unknown"
+                  checks = {"http": ref == expected, "document": reports == [[expected]],
+                            "campaign": query == {"utm_source":["github_actions"], "utm_medium":["synthetic_test"]},
+                            "browser": actual == browser, "os": "Windows NT" in ua if os.name == "nt" else "Linux" in ua}
+                  result = json.dumps(dict(case=case, observed_browser=actual, http_referrer=ref, checks=checks))
+                  print(result)
+                  if os.getenv("GITHUB_STEP_SUMMARY"):
+                      with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as summary:
+                          print("- `" + result + "`", file=summary)
+                  if not all(checks.values()):
+                      raise RuntimeError("Attribution verification failed")
+              source.shutdown()
+              destination.shutdown()
   load_inputs:
+    if: inputs.qa_source == 'standard' || inputs.qa_source == ''
     runs-on: ubuntu-latest
     outputs:
       cfg: ${{ steps.c.outputs.cfg }}
@@ -305,6 +427,7 @@ jobs:
        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
         fh.write("cfg=" + json.dumps(cfg) + "\n")
   save_inputs:
+    if: inputs.qa_source == 'standard' || inputs.qa_source == ''
     name: Auto-Save Last Inputs
     runs-on: ubuntu-latest
     steps:
@@ -483,6 +606,7 @@ jobs:
        git commit -m "Auto-update workflow inputs from last execution" || echo "No changes to save"
        git push origin HEAD || echo "Push skipped"
   prepare_matrix:
+    if: inputs.qa_source == 'standard' || inputs.qa_source == ''
     needs: [load_inputs]
     name: Check Inputs & Prepare Runners
     runs-on: ubuntu-latest
@@ -1040,7 +1164,7 @@ jobs:
   initial_proxy_pool:
     name: "Initial Proxy Pool (user % first)"
     needs: [prepare_matrix, load_inputs]
-    if: ${{ needs.prepare_matrix.outputs.has_tasks == 'true' }}
+    if: ${{ (inputs.qa_source == 'standard' || inputs.qa_source == '') && (needs.prepare_matrix.outputs.has_tasks == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     outputs:
@@ -1776,7 +1900,7 @@ jobs:
   proxy_feed:
     name: "Proxy Feed - Chunk ${{ matrix.chunk_idx }}"
     needs: [prepare_matrix, initial_proxy_pool, load_inputs]
-    if: ${{ needs.prepare_matrix.outputs.has_tasks == 'true' && needs.prepare_matrix.outputs.pool_active == 'true' && fromJSON(needs.prepare_matrix.outputs.chunk_count) > 0 }}
+    if: ${{ (inputs.qa_source == 'standard' || inputs.qa_source == '') && (needs.prepare_matrix.outputs.has_tasks == 'true' && needs.prepare_matrix.outputs.pool_active == 'true' && fromJSON(needs.prepare_matrix.outputs.chunk_count) > 0) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -1824,7 +1948,7 @@ jobs:
   proxy_feed_report:
     name: "Proxy Pool - Final Report"
     needs: [prepare_matrix, initial_proxy_pool, proxy_feed]
-    if: ${{ always() && needs.prepare_matrix.outputs.has_tasks == 'true' }}
+    if: ${{ (inputs.qa_source == 'standard' || inputs.qa_source == '') && (always() && needs.prepare_matrix.outputs.has_tasks == 'true') }}
     runs-on: ubuntu-latest
     steps:
     - name: "Download pool generator scripts"
@@ -1850,7 +1974,7 @@ jobs:
   remote_session:
     name: ${{ matrix.display_name }}
     needs: [prepare_matrix, initial_proxy_pool, load_inputs]
-    if: ${{ needs.prepare_matrix.outputs.has_tasks == 'true' }}
+    if: ${{ (inputs.qa_source == 'standard' || inputs.qa_source == '') && (needs.prepare_matrix.outputs.has_tasks == 'true') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -9684,7 +9808,7 @@ jobs:
   ip_claims_cleanup:
     name: "Unique IP - Report & Cleanup"
     needs: [prepare_matrix, remote_session, load_inputs]
-    if: ${{ always() && needs.load_inputs.result == 'success' && (fromJSON(needs.load_inputs.outputs.cfg || '{}').proxy_use == 'Unique IPs' || fromJSON(needs.load_inputs.outputs.cfg || '{}').proxy_use == 'Both Reuse & Unique IPs') }}
+    if: ${{ (inputs.qa_source == 'standard' || inputs.qa_source == '') && (always() && needs.load_inputs.result == 'success' && (fromJSON(needs.load_inputs.outputs.cfg || '{}').proxy_use == 'Unique IPs' || fromJSON(needs.load_inputs.outputs.cfg || '{}').proxy_use == 'Both Reuse & Unique IPs')) }}
     runs-on: ubuntu-latest
     steps:
     - name: "Report claimed IPs and delete claim refs"

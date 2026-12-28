@@ -178,7 +178,7 @@ on:
           - 'Italy'
           - 'Netherlands'
           - 'Poland'
-        default: 'Australia'
+        default: 'UK'
       fallback_country:
         description: 'Fallback Country'
         required: true

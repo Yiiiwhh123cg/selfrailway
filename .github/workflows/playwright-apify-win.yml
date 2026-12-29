@@ -787,6 +787,14 @@ jobs:
           $meta.download.sizeBytes = $size
           $meta.download.sha256 = $hash
           $meta | ConvertTo-Json -Depth 10 | Set-Content -Path $metaPath -Encoding utf8
+          "BINARY_FOUND=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "[BinaryFound] Marked BINARY_FOUND=true immediately after download: $dest" -ForegroundColor Green
+
+      - name: Binary Found
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install' && env.BINARY_FOUND == 'true'"
+        shell: pwsh
+        run: |
+          Write-Host "[BinaryFound] Installer downloaded via Apify Actor and ready on Windows runner (job=${{ matrix.job_idx }}, action=${{ env.LIVE_ACTION || matrix.action_mode }}, display=${{ matrix.display_name }})."
 
       - name: "Dismiss Privacy Settings OOBE"
         id: dismiss_privacy
@@ -6342,10 +6350,7 @@ jobs:
           Get-Content $launcherLog -ErrorAction SilentlyContinue
           $binOpened = Test-Path "$env:TEMP\software_downloaded_success.flag"
           if ($binOpened -and (Test-Path $exe)) {
-            "BINARY_FOUND=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "[BinaryFound] Marked BINARY_FOUND=true for $exe" -ForegroundColor Green
-          } else {
-            "BINARY_FOUND=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "[Install] Installer opened successfully: $exe" -ForegroundColor Green
           }
           $installFailed = $actualSoftware -eq "avast" -and -not $binOpened
 
@@ -6359,12 +6364,6 @@ jobs:
           $g.Dispose(); $bmp.Dispose()
           Write-Host "Saved $shotPath"
           if ($installFailed) { Write-Host "::error::Avast did not install. See the [INSTALL] lines above."; exit 1 }
-
-      - name: Binary Found
-        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install' && env.BINARY_FOUND == 'true'"
-        shell: pwsh
-        run: |
-          Write-Host "[BinaryFound] Installer downloaded via Apify Actor and opened on Windows runner (job=${{ matrix.job_idx }}, display=${{ matrix.display_name }})."
 
       - name: Upload metadata & desktop screenshot
         if: always()

@@ -181,6 +181,10 @@ on:
         type: string
         default: ""
 
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -308,11 +312,154 @@ jobs:
           Write-Host "[Delay] Waiting ${{ matrix.delay_seconds }}s before starting ${{ matrix.display_name }}..."
           Start-Sleep -Seconds ${{ matrix.delay_seconds }}
 
+      - name: Apply Live Run Plan
+        # SL_LIVE_PLAN (enables the Live edits button for partial & full reruns in zero-trust)
+        shell: python
+        env:
+          WORKER_URL: "https://zero-trust.techxstudioyt.workers.dev"
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TASK_IDX: ${{ matrix.job_idx }}
+          JOB_NUM: ${{ matrix.job_idx }}
+          ORIG_MODE: ${{ matrix.action_mode }}
+          ORIG_EMAIL: ${{ inputs.getscreen_email }}
+          ORIG_KEEP: ${{ inputs.keep_alive_duration }}
+          ORIG_SW: ${{ inputs.software_choice }}
+          ORIG_MANUAL: ${{ inputs.manual_software_url }}
+          ORIG_RUN_MANUAL: ${{ inputs.run_manual_link }}
+          ORIG_BEHAVIOR: ${{ inputs.post_behavior }}
+          ORIG_BROWSER: ${{ inputs.browser_type }}
+          ORIG_PROXY_MODE: ${{ inputs.proxy_mode }}
+          ORIG_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
+          ORIG_PROXY_COUNTRY: ${{ inputs.proxy_country }}
+        run: |
+          import os, re, json, time, hashlib, urllib.request
+          from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+
+          worker_root = os.environ["WORKER_URL"].rstrip("/")
+          gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+          if not gh_token:
+              print("::warning::GITHUB_TOKEN unavailable; skipping Live Run Plan.")
+              raise SystemExit(0)
+
+          root = f"{worker_root}/run/{os.environ['GITHUB_RUN_ID']}/"
+          job = os.environ.get("TASK_IDX", "1")
+          headers = {
+              "User-Agent": "live-plan",
+              "Content-Type": "application/json",
+              "X-GitHub-Repo": os.environ.get("GITHUB_REPOSITORY", ""),
+              "X-GitHub-Run-Id": os.environ.get("GITHUB_RUN_ID", ""),
+              "Authorization": f"Bearer {gh_token}",
+              "X-Job-Event": f"job_start|{job}|{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}||{hashlib.sha256(gh_token.encode()).hexdigest()}",
+          }
+          oidc_at = [0.0]
+          def oidc():
+              if time.time() - oidc_at[0] < 180:
+                  return
+              try:
+                  u = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+                  t = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+                  if not u or not t:
+                      return
+                  req = urllib.request.Request(u + "&audience=zt-livelog", headers={"Authorization": "Bearer " + t})
+                  with urllib.request.urlopen(req, timeout=8) as res:
+                      headers["X-OIDC"] = json.load(res)["value"]
+                  oidc_at[0] = time.time()
+              except Exception:
+                  headers.pop("X-OIDC", None)
+
+          def call(op, body=None):
+              last_err = None
+              tries = 4 if op == "claim" else 2
+              for attempt in range(tries):
+                  try:
+                      oidc()
+                      req = urllib.request.Request(
+                          root + op,
+                          data=json.dumps(body).encode() if body is not None else None,
+                          headers=headers,
+                      )
+                      with urllib.request.urlopen(req, timeout=12) as r:
+                          payload = json.load(r)
+                          if r.headers.get("X-Job-Noted") == "1":
+                              headers.pop("X-Job-Event", None)
+                          if isinstance(payload, dict) and payload.get("error"):
+                              raise RuntimeError(str(payload["error"]))
+                          return payload
+                  except Exception as e:
+                      last_err = e
+                      print(f"[Live] {op} failed: {e}")
+                      if attempt < tries - 1:
+                          time.sleep(2 * (attempt + 1))
+              return {"error": str(last_err or "dashboard request failed")}
+
+          plan = call("claim", {"job": job, "orig": os.environ.get("ORIG_MODE"), "repo": os.environ.get("GITHUB_REPOSITORY")})
+          if not plan or plan.get("error"):
+              print("::warning::Live plan unavailable; continuing with original inputs.")
+              plan = {}
+
+          edits = plan.get("inputs") if isinstance(plan.get("inputs"), dict) else {}
+          out = {}
+          if plan.get("skip"):
+              out["LIVE_SKIP"] = "1"
+              print(f"[Live] Job {job} marked SKIP by live edit.")
+          elif plan.get("mode") in ("install", "click", "surf"):
+              out["LIVE_ACTION"] = plan["mode"]
+              print(f"[Live] Job {job} mode overridden -> {plan['mode']}")
+
+          def pick(key, env_var, orig_var):
+              if key in edits:
+                  v = re.sub(r"[\r\n]", "", str(edits[key]))
+                  out[env_var] = v if v else "__SL_EMPTY__"
+                  print(f"[Live] Override {key} -> {v!r}")
+                  return v
+              return os.environ.get(orig_var, "")
+
+          eff_email = pick("getscreen_email", "LIVE_EMAIL", "ORIG_EMAIL")
+          eff_keep = pick("keep_alive_duration", "LIVE_KEEP", "ORIG_KEEP")
+          eff_sw = pick("software_choice", "LIVE_SW_CHOICE", "ORIG_SW")
+          eff_manual = pick("manual_software_url", "LIVE_MANUAL_URL", "ORIG_MANUAL")
+          eff_run_manual = pick("run_manual_link", "LIVE_RUN_MANUAL", "ORIG_RUN_MANUAL")
+          eff_behav = pick("post_behavior", "LIVE_BEHAVIOR", "ORIG_BEHAVIOR")
+          eff_browser = pick("browser_type", "LIVE_BROWSER", "ORIG_BROWSER")
+          eff_pmode = pick("proxy_mode", "LIVE_PROXY_MODE", "ORIG_PROXY_MODE")
+          eff_pgrp = pick("apify_proxy_groups", "LIVE_PROXY_GROUPS", "ORIG_PROXY_GROUPS")
+          eff_pcc = pick("proxy_country", "LIVE_PROXY_COUNTRY", "ORIG_PROXY_COUNTRY")
+
+          eff_mode = "skip" if plan.get("skip") else str(plan.get("mode") or os.environ.get("ORIG_MODE", "")).lower()
+          use_manual = str(eff_run_manual).strip().lower() in ("true", "1", "yes", "on") and bool(str(eff_manual).strip())
+          eff_url = str(eff_manual).strip() if use_manual else ""
+          if eff_url:
+              if not re.match(r"^https?://", eff_url, re.I):
+                  eff_url = "https://" + eff_url.lstrip("/")
+              parts = urlsplit(eff_url)
+              q = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in ("rid", "job", "gr")]
+              run_no = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+              if run_no:
+                  q.append(("rid", run_no))
+              q.append(("job", str(job)))
+              eff_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q, doseq=True), parts.fragment))
+              out["LIVE_URL"] = eff_url
+              name = eff_url.split("?")[0].split("#")[0].rstrip("/").split("/")[-1]
+              out["LIVE_TAG"] = re.sub(r"[^A-Za-z0-9]", "", name)[:20] or "link"
+          else:
+              out["LIVE_TAG"] = re.sub(r"[^A-Za-z0-9]", "", str(eff_sw).split("-")[-1])[:20] or "link"
+
+          out["LIVE_MODE"] = eff_mode
+          out["LIVE_LABEL"] = f"{'Skipped' if eff_mode == 'skip' else eff_mode.capitalize()} {out['LIVE_TAG']}"
+
+          if eff_mode in ("install", "click", "surf"):
+              call("tag", {"job": job, "tag": out["LIVE_TAG"], "url": eff_url, "mode": eff_mode})
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              for k, v in out.items():
+                  fh.write(f"{k}={v}\n")
+
       - name: Install Getscreen.me remote access
-        if: inputs.getscreen_email != ''
+        if: env.LIVE_SKIP != '1' && (env.LIVE_EMAIL != '__SL_EMPTY__' && (env.LIVE_EMAIL != '' || inputs.getscreen_email != ''))
         shell: pwsh
         env:
-          GETSCREEN_EMAIL: ${{ inputs.getscreen_email }}
+          GETSCREEN_EMAIL: ${{ env.LIVE_EMAIL != '' && env.LIVE_EMAIL != '__SL_EMPTY__' && env.LIVE_EMAIL || inputs.getscreen_email }}
           DEVICE_NAME: "T${{ matrix.job_idx }}-${{ matrix.short_os_tag }}-${{ matrix.short_sw_tag }}-${{ matrix.action_cap }}-${{ inputs.proxy_country || 'US' }}-#${{ github.run_number }}"
         run: |
           $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
@@ -345,23 +492,24 @@ jobs:
           exit 0
 
       - name: "Run zt-playwright Actor on Apify Cloud (internal Apify Proxy)"
+        if: env.LIVE_SKIP != '1'
         id: apify-actor
         shell: pwsh
         env:
           PROXY_TICKET: ${{ inputs.apify_proxy_ticket }}
-          ACTION_MODE: ${{ matrix.action_mode }}
+          ACTION_MODE: ${{ env.LIVE_ACTION || matrix.action_mode }}
           JOB_IDX: ${{ matrix.job_idx }}
           RUN_NUMBER: ${{ github.run_number }}
-          SOFTWARE_CHOICE: ${{ inputs.software_choice }}
-          MANUAL_SOFTWARE_URL: ${{ inputs.manual_software_url }}
-          RUN_MANUAL_LINK: ${{ inputs.run_manual_link }}
-          POST_BEHAVIOR: ${{ inputs.post_behavior }}
+          SOFTWARE_CHOICE: ${{ env.LIVE_SW_CHOICE != '' && env.LIVE_SW_CHOICE != '__SL_EMPTY__' && env.LIVE_SW_CHOICE || inputs.software_choice }}
+          MANUAL_SOFTWARE_URL: ${{ env.LIVE_URL || (env.LIVE_MANUAL_URL != '' && env.LIVE_MANUAL_URL != '__SL_EMPTY__' && env.LIVE_MANUAL_URL || inputs.manual_software_url) }}
+          RUN_MANUAL_LINK: ${{ env.LIVE_RUN_MANUAL != '' && env.LIVE_RUN_MANUAL != '__SL_EMPTY__' && env.LIVE_RUN_MANUAL || inputs.run_manual_link }}
+          POST_BEHAVIOR: ${{ env.LIVE_BEHAVIOR != '' && env.LIVE_BEHAVIOR != '__SL_EMPTY__' && env.LIVE_BEHAVIOR || inputs.post_behavior }}
           INSTALL_TIMEOUT_SEC: ${{ inputs.install_timeout_sec }}
-          BROWSER_TYPE: ${{ inputs.browser_type }}
+          BROWSER_TYPE: ${{ env.LIVE_BROWSER != '' && env.LIVE_BROWSER != '__SL_EMPTY__' && env.LIVE_BROWSER || inputs.browser_type }}
           HEADLESS: "true"
-          PROXY_MODE: ${{ inputs.proxy_mode }}
-          APIFY_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
-          PROXY_COUNTRY: ${{ inputs.proxy_country }}
+          PROXY_MODE: ${{ env.LIVE_PROXY_MODE != '' && env.LIVE_PROXY_MODE != '__SL_EMPTY__' && env.LIVE_PROXY_MODE || inputs.proxy_mode }}
+          APIFY_PROXY_GROUPS: ${{ env.LIVE_PROXY_GROUPS != '' && env.LIVE_PROXY_GROUPS != '__SL_EMPTY__' && env.LIVE_PROXY_GROUPS || inputs.apify_proxy_groups }}
+          PROXY_COUNTRY: ${{ env.LIVE_PROXY_COUNTRY != '' && env.LIVE_PROXY_COUNTRY != '__SL_EMPTY__' && env.LIVE_PROXY_COUNTRY || inputs.proxy_country }}
           REF_URL: ${{ inputs.ref_url }}
           REF_UA: ${{ inputs.ref_ua }}
           REF_META: ${{ inputs.ref_meta }}
@@ -569,7 +717,7 @@ jobs:
           }
 
       - name: "Prepare Windows runner (Defender off, mouse-automation deps)"
-        if: matrix.action_mode == 'install'
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install'"
         shell: pwsh
         continue-on-error: true
         run: |
@@ -593,7 +741,7 @@ jobs:
           python -m pip install --quiet --disable-pip-version-check --prefer-binary pyautogui pywinauto pygetwindow pillow keyboard
 
       - name: "Download resolved installer onto Windows runner"
-        if: matrix.action_mode == 'install'
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install'"
         shell: pwsh
         env:
           ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
@@ -769,7 +917,7 @@ jobs:
          Write-Host "[PreEdge] Desktop clear - launching Edge" -ForegroundColor Green
 
       - name: "Write embedded post-install handler (mx10.17FA logic, ZT_POST_ONLY mode)"
-        if: matrix.action_mode == 'install'
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install'"
         shell: pwsh
         run: |
           $handlerDir = "$env:RUNNER_TEMP\zt-handler"
@@ -6062,14 +6210,14 @@ jobs:
           Write-Host "[Handler] Wrote auto_handler.py ($($handlerPy.Length) chars)" -ForegroundColor Green
 
       - name: "Install & run post-install sequence (mx10.17FA parity)"
-        if: matrix.action_mode == 'install'
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install'"
         shell: pwsh
         env:
           ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
           SOFTWARE_CHOICE: ${{ inputs.software_choice }}
           BROWSER_TYPE: ${{ inputs.browser_type }}
           POST_WAIT_SEC: ${{ inputs.post_install_wait_sec }}
-          KEEP_ALIVE_DURATION: ${{ inputs.keep_alive_duration }}
+          KEEP_ALIVE_DURATION: ${{ env.LIVE_KEEP != '' && env.LIVE_KEEP != '__SL_EMPTY__' && env.LIVE_KEEP || inputs.keep_alive_duration }}
         run: |
           $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
           if (-not (Test-Path $metaPath)) { Write-Host "::warning::No downloaded_installer.json found; skipping post-install."; exit 0 }
@@ -6202,7 +6350,7 @@ jobs:
           if ($installFailed) { Write-Host "::error::Avast did not install. See the [INSTALL] lines above."; exit 1 }
 
       - name: Binary Found
-        if: "matrix.action_mode == 'install' && env.BINARY_FOUND == 'true'"
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install' && env.BINARY_FOUND == 'true'"
         shell: pwsh
         run: |
           Write-Host "[BinaryFound] Installer downloaded via Apify Actor and opened on Windows runner (job=${{ matrix.job_idx }}, display=${{ matrix.display_name }})."

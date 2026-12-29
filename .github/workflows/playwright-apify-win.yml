@@ -149,13 +149,9 @@ on:
           - custom
           - none
       apify_account:
-        description: "Connected Apify account slot in zero-trust"
-        type: choice
+        description: "Connected Apify account slot in zero-trust (e.g. APIFY_TOKEN, APIFY_TOKEN2, ...)"
+        type: string
         default: "APIFY_TOKEN"
-        options:
-          - APIFY_TOKEN
-          - APIFY_TOKEN2
-          - APIFY_TOKEN3
       apify_proxy_ticket:
         description: "Auto-filled 30-min ticket by zero-trust"
         type: string

@@ -262,6 +262,7 @@ jobs:
           actions = (["install"] * n_inst) + (["click"] * n_clk) + (["surf"] * n_surf)
           if not actions:
               actions = ["install"]
+          random.shuffle(actions)
 
           s_os = short_os(os_ver)
           s_sw = short_sw(sw_choice, manual_url, run_manual)

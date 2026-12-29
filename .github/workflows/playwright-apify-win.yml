@@ -400,37 +400,121 @@ jobs:
           $meta.download.sha256 = $hash
           $meta | ConvertTo-Json -Depth 10 | Set-Content -Path $metaPath -Encoding utf8
 
-      - name: Native Windows Post-Install Step
+      - name: "Prepare Windows runner (Defender off, mouse-automation deps)"
+        if: matrix.action_mode == 'install'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Write-Host "[Defender] Disabling realtime monitoring / PUA / IOAV so the installer isn't quarantined..." -ForegroundColor Yellow
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+          Set-MpPreference -PUAProtection 0 -ErrorAction SilentlyContinue
+          Set-MpPreference -DisableBlockAtFirstSeen $true -ErrorAction SilentlyContinue
+          Set-MpPreference -DisableIOAVProtection $true -ErrorAction SilentlyContinue
+          $edgePolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
+          if (-not (Test-Path $edgePolicy)) { New-Item -Path $edgePolicy -Force | Out-Null }
+          Set-ItemProperty -Path $edgePolicy -Name "SmartScreenEnabled" -Value 0
+          Set-ItemProperty -Path $edgePolicy -Name "SmartScreenPuaEnabled" -Value 0
+          $exemptPath = "$edgePolicy\ExemptDomainFileTypePairsFromFileTypeDownloadWarnings"
+          if (-not (Test-Path $exemptPath)) { New-Item -Path $exemptPath -Force | Out-Null }
+          Set-ItemProperty -Path $exemptPath -Name "1" -Value '{"domains":["*"],"file_extension":"exe"}'
+
+          Write-Host "[MouseDeps] Installing pywinauto/pyautogui/pygetwindow/pillow/keyboard..." -ForegroundColor Cyan
+          python -m pip install --quiet --disable-pip-version-check --prefer-binary pyautogui pywinauto pygetwindow pillow keyboard
+
+      - name: "Fetch post-install handler (mx10.17FA logic, ZT_POST_ONLY mode)"
+        if: matrix.action_mode == 'install'
+        shell: pwsh
+        env:
+          RAW_BASE: "${{ github.server_url }}/${{ github.repository }}/raw/${{ github.sha }}/windows-post-install"
+        run: |
+          # Committed once to the repo under windows-post-install/ (see chat deliverable); fetched fresh
+          # each run so the handler always matches this commit, same pattern GitHub Actions uses for actions.
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\zt-handler" | Out-Null
+          foreach ($f in @("auto_handler.py", "post_install_watcher.ps1")) {
+            $dest = Join-Path "$env:RUNNER_TEMP\zt-handler" $f
+            Invoke-WebRequest -Uri "$env:RAW_BASE/$f" -OutFile $dest -TimeoutSec 30
+            if (-not (Test-Path $dest) -or (Get-Item $dest).Length -lt 500) {
+              throw "Failed to fetch $f from $env:RAW_BASE — commit windows-post-install/$f to the repo first."
+            }
+          }
+          Write-Host "[Handler] Fetched auto_handler.py + post_install_watcher.ps1" -ForegroundColor Green
+
+      - name: "Install & run post-install sequence (mx10.17FA parity)"
         if: matrix.action_mode == 'install'
         shell: pwsh
         env:
           ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
+          SOFTWARE_CHOICE: ${{ inputs.software_choice }}
+          BROWSER_TYPE: ${{ inputs.browser_type }}
           POST_WAIT_SEC: ${{ inputs.post_install_wait_sec }}
         run: |
           $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
-          if (-not (Test-Path $metaPath)) {
-            Write-Host "::warning::No downloaded_installer.json found; skipping post-install."
-            exit 0
-          }
+          if (-not (Test-Path $metaPath)) { Write-Host "::warning::No downloaded_installer.json found; skipping post-install."; exit 0 }
           $meta = Get-Content $metaPath -Raw | ConvertFrom-Json
           $exe = $meta.download.savedPath
-          if (-not $exe -or -not (Test-Path $exe)) {
-            Write-Host "::warning::Installer file not found on disk: $exe"
-            exit 1
-          }
-          Write-Host "Launching native Windows installer: $exe ($($meta.download.sizeBytes) bytes)"
-          $proc = Start-Process -FilePath $exe -PassThru
-          $waitSec = [Math]::Max(15, [Math]::Min(300, [int]($env:POST_WAIT_SEC)))
-          $deadline = (Get-Date).AddSeconds($waitSec)
-          while ((Get-Date) -lt $deadline) {
-            if ($proc.HasExited) {
-              Write-Host "Installer exited with code $($proc.ExitCode)"
-              break
+          if (-not $exe -or -not (Test-Path $exe)) { Write-Host "::warning::Installer file not found on disk: $exe"; exit 1 }
+
+          # 1) Fingerprint the file the same way mx10.17FA's watcher does, so the right silent-install
+          #    args AND the right post-install sequence (Opera One / Opera GX / Avast / AVG) get picked,
+          #    regardless of which smart-link variant actually served the .exe.
+          $name = Split-Path $exe -Leaf
+          $actualSoftware = "generic"
+          if ($name -match "OperaGX") { $actualSoftware = "opera_gx" }
+          elseif ($name -match "Opera.*Setup|Opera") { $actualSoftware = "opera_one" }
+          elseif ($name -match "(?i)avast") { $actualSoftware = "avast" }
+          elseif ($name -match "(?i)avg") { $actualSoftware = "avg" }
+          Write-Host "[Install] Fingerprinted as: $actualSoftware (file=$name)" -ForegroundColor Cyan
+
+          # 2) Launch the installer with the same per-vendor silent flags mx10.17FA uses.
+          try {
+            if ($actualSoftware -eq "avast") {
+              Start-Process -FilePath $exe -ArgumentList "/silent" -PassThru | Out-Null
+              $avUi = $null; $t0 = Get-Date
+              while (((Get-Date) - $t0).TotalSeconds -lt 300 -and -not $avUi) {
+                Start-Sleep -Seconds 3
+                $avUi = @("$env:ProgramFiles\Avast Software\Avast\AvastUI.exe", "${env:ProgramFiles(x86)}\Avast Software\Avast\AvastUI.exe") |
+                  Where-Object { Test-Path $_ } | Select-Object -First 1
+              }
+              if ($avUi) { Start-Sleep -Seconds 10; Start-Process -FilePath $avUi; Write-Host "[Avast] Installed, UI opened." -ForegroundColor Green }
+              else { Write-Host "::warning::AvastUI.exe not found after 300s — leaving setup window to the post-install step." }
+            } elseif ($actualSoftware -in @("opera_gx", "opera_one", "avg")) {
+              Start-Process -FilePath $exe -ArgumentList "/silent" -Wait
+            } else {
+              try { Start-Process -FilePath $exe -ArgumentList "/silent","/S","-silent" -Wait -ErrorAction Stop }
+              catch { Start-Process -FilePath $exe; Start-Sleep -Seconds 20 }
             }
-            Start-Sleep -Seconds 5
+            Set-Content -Path "$env:TEMP\installer_executed.flag" -Value $actualSoftware -ErrorAction SilentlyContinue
+            Set-Content -Path "$env:TEMP\software_downloaded_success.flag" -Value "true" -ErrorAction SilentlyContinue
+            Write-Host "[Install] Launch completed." -ForegroundColor Green
+          } catch {
+            Write-Host "::warning::Installer launch error: $_"
+            try { Start-Process -FilePath $exe; Set-Content -Path "$env:TEMP\software_downloaded_success.flag" -Value "true" -ErrorAction SilentlyContinue } catch {}
           }
+
+          # 3) Run the mx10.17FA python handler in ZT_POST_ONLY mode: it skips the Edge/proxy/download
+          #    part entirely (no browser involved here — that already happened inside the Apify Actor)
+          #    and goes straight into its sentinel-driven post-install branch (opera_one/opera_gx/avast/avg).
+          $credObj = @{
+            proxy_user = ""; proxy_pass = ""; proxy_server = ""; proxy_type = "none"; use_proxy = $false
+            target_url = ""; software_type = $actualSoftware; edge_exe = ""
+            lang_code = "en-US"; accept_lang = "en-US,en;q=0.9"; apply_masking = $true; tz_iana = "UTC"
+            profile_tag = "P1"; post_behavior = "none"; expected_dest = ""; job_num = "${{ matrix.job_idx }}"
+            ref_url = ""; ref_ua = ""; ref_meta = ""; short_hosts = ""
+          }
+          $credObj | ConvertTo-Json -Depth 2 | Set-Content -Path "$env:TEMP\proxy_creds.json" -Encoding utf8
+
+          $waitSec = [Math]::Max(60, [Math]::Min(900, [int]($env:POST_WAIT_SEC) + 480))  # post-install sequences run well past the raw install wait
+          $env:ZT_POST_ONLY = "1"
+          $handlerPath = "$env:RUNNER_TEMP\zt-handler\auto_handler.py"
+          Write-Host "[PostInstall] Starting handler (ZT_POST_ONLY=1, software=$actualSoftware, budget=${waitSec}s)..." -ForegroundColor Cyan
+          $proc = Start-Process -FilePath "python" -ArgumentList "-u `"$handlerPath`" `"$env:SOFTWARE_CHOICE`" `"$actualSoftware`" `"install`" `"P1`"" -PassThru -WindowStyle Hidden
+          $deadline = (Get-Date).AddSeconds($waitSec)
+          while ((Get-Date) -lt $deadline -and -not $proc.HasExited) { Start-Sleep -Seconds 5 }
           if (-not $proc.HasExited) {
-            Write-Host "Installer still running after ${waitSec}s (PID=$($proc.Id)) — leaving clean summary."
+            Write-Host "[PostInstall] Still running after ${waitSec}s — stopping (post-install UI flows can idle open by design)." -ForegroundColor Yellow
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          } else {
+            Write-Host "[PostInstall] Handler exited with code $($proc.ExitCode)." -ForegroundColor Green
           }
 
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing

@@ -1,0 +1,339 @@
+name: Playwright + Apify Proxy (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      os_version:
+        description: "Windows runner OS"
+        type: choice
+        default: "windows-2022"
+        options:
+          - windows-2022
+          - windows-2025
+          - windows-11-arm
+      getscreen_email:
+        description: "Getscreen.me Account Email (blank to disable remote access)"
+        required: false
+        type: string
+        default: "fatradez@proton.me"
+      num_installs:
+        description: "Number of installs (download + native Windows post-install)"
+        type: string
+        default: "1"
+      num_clicks:
+        description: "Number of click-only jobs (cancels any leaked download)"
+        type: string
+        default: "0"
+      num_surfs:
+        description: "Number of surf jobs (cancels any leaked download)"
+        type: string
+        default: "0"
+      max_concurrency:
+        description: "Max parallel Windows runners"
+        type: string
+        default: "1"
+      software_choice:
+        description: "Software & link preset"
+        type: choice
+        default: "04 Opera - Oliver"
+        options:
+          - "01 Mob Opera - Techx"
+          - "02 Opera - Harrari"
+          - "03 Opera - Mahal"
+          - "04 Opera - Oliver"
+          - "05 Opera - Mobeen"
+          - "06 Opera - Fahmad"
+          - "07 Opera - Peggy"
+          - "08 Opera - Tufayl"
+          - "09 OperaGX - Fahmad"
+          - "10 OperaGX - Oliver"
+          - "11 Opera OfferGate - Ahmad"
+          - "12 Avast One - Ravix"
+          - "13 AVG - Techx"
+      manual_software_url:
+        description: "Manual URL (overrides Software & Link when non-empty)"
+        type: string
+        default: ""
+      post_behavior:
+        description: "Post-load behavior for click/surf jobs"
+        type: choice
+        default: "none"
+        options:
+          - "none"
+          - "scroll"
+          - "surf"
+      install_timeout_sec:
+        description: "Max seconds to wait for download to start"
+        type: string
+        default: "120"
+      post_install_wait_sec:
+        description: "Seconds to let native Windows installer run after launch"
+        type: string
+        default: "90"
+      browser_type:
+        description: "Playwright browser engine"
+        type: choice
+        default: "chromium"
+        options:
+          - chromium
+          - msedge
+          - chrome
+          - firefox
+          - webkit
+      headless:
+        description: "Run browser headless (false recommended on Windows)"
+        type: boolean
+        default: false
+      proxy_mode:
+        description: "Proxy source"
+        type: choice
+        default: "apify"
+        options:
+          - apify
+          - custom
+          - none
+      apify_proxy_groups:
+        description: "Apify Proxy groups (comma-separated, e.g. RESIDENTIAL or SHADER)"
+        type: string
+        default: "RESIDENTIAL"
+      proxy_country:
+        description: "2-letter proxy country code (e.g. FR, US, DE; blank=auto)"
+        type: string
+        default: "FR"
+      ref_url:
+        description: "Referrer URL (auto-populated by zero-trust dashboard)"
+        type: string
+        default: ""
+      ref_ua:
+        description: "User-Agent override (auto-populated by zero-trust dashboard)"
+        type: string
+        default: ""
+      ref_meta:
+        description: "Client Hints / UA metadata JSON (auto-populated by zero-trust dashboard)"
+        type: string
+        default: ""
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      max_par: ${{ steps.plan.outputs.max_par }}
+    steps:
+      - name: Build job matrix
+        id: plan
+        shell: python
+        env:
+          N_INST: ${{ inputs.num_installs }}
+          N_CLICK: ${{ inputs.num_clicks }}
+          N_SURF: ${{ inputs.num_surfs }}
+          MAX_C: ${{ inputs.max_concurrency }}
+        run: |
+          import json, os
+          jobs = []
+          idx = 1
+          for mode, raw in [("install", os.environ["N_INST"]), ("click", os.environ["N_CLICK"]), ("surf", os.environ["N_SURF"])]:
+              n = max(0, int((raw or "0").strip() or "0"))
+              for _ in range(n):
+                  jobs.append({"job_idx": idx, "action_mode": mode})
+                  idx += 1
+          if not jobs:
+              raise SystemExit("No jobs requested (set num_installs, num_clicks, or num_surfs > 0).")
+          max_par = max(1, min(10, int((os.environ["MAX_C"] or "1").strip() or "1")))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"matrix={json.dumps({'include': jobs})}\n")
+              fh.write(f"max_par={max_par}\n")
+
+      - name: "Getscreen installer - restore last good copy"
+        if: inputs.getscreen_email != ''
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: getscreen.msi
+          key: getscreen-msi-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: getscreen-msi-
+
+      - name: "Getscreen installer - download once for all devices"
+        if: inputs.getscreen_email != ''
+        continue-on-error: true
+        shell: bash
+        run: |
+          if curl -fsSL --retry 5 --retry-all-errors --connect-timeout 15 --max-time 120 -o gs.tmp https://getscreen.me/download/getscreen.msi              && [ "$(stat -c %s gs.tmp)" -gt 1048576 ] && [ "$(head -c 4 gs.tmp | od -An -tx1 | tr -d ' \n')" = "d0cf11e0" ]; then
+            mv gs.tmp getscreen.msi
+          else
+            echo "::warning::Fresh Getscreen download failed; using the last good copy if there is one"
+          fi
+
+      - name: "Getscreen installer - share with devices"
+        if: inputs.getscreen_email != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: getscreen-msi
+          path: getscreen.msi
+          overwrite: true
+          if-no-files-found: ignore
+
+  run-playwright:
+    needs: prepare
+    runs-on: ${{ inputs.os_version }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.prepare.outputs.max_par) }}
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: "Get shared Getscreen installer"
+        if: inputs.getscreen_email != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: getscreen-msi
+
+      - name: "Install and Start Getscreen.me (Windows)"
+        if: inputs.getscreen_email != ''
+        shell: pwsh
+        timeout-minutes: 8
+        continue-on-error: true
+        env:
+          GETSCREEN_EMAIL: ${{ inputs.getscreen_email }}
+          DEVICE_NAME: "PW-WIN-${{ matrix.job_idx }}-${{ matrix.action_mode }}"
+        run: |
+          Write-Host "========== REMOTE ACCESS AGENT ==========" -ForegroundColor Cyan
+          function Test-Msi {
+            if (-not (Test-Path "getscreen.msi")) { return $false }
+            if ((Get-Item "getscreen.msi").Length -le 1MB) { return $false }
+            $head = [byte[]](Get-Content "getscreen.msi" -AsByteStream -TotalCount 4)
+            return (($head -join ',') -eq '208,207,17,224')
+          }
+          $ok = Test-Msi
+          if ($ok) { Write-Host "[Getscreen] Using the installer shared by this run." -ForegroundColor Green }
+          for ($i = 1; -not $ok -and $i -le 6; $i++) {
+            Write-Host "[Getscreen] Direct download, attempt $i/6..."
+            curl.exe -fSL --connect-timeout 15 --max-time 90 -o getscreen.msi "https://getscreen.me/download/getscreen.msi"
+            $code = $LASTEXITCODE
+            $ok = ($code -eq 0) -and (Test-Msi)
+            if (-not $ok) {
+              Write-Host "[Getscreen] Attempt $i failed (curl exit $code)." -ForegroundColor Yellow
+              Remove-Item "getscreen.msi" -Force -ErrorAction SilentlyContinue
+              if ($i -lt 6) { Start-Sleep -Seconds ([Math]::Min(60, 5 * [Math]::Pow(2, $i - 1)) + (Get-Random -Maximum 10)) }
+            }
+          }
+          if (-not $ok) {
+            Write-Host "::warning title=Getscreen unavailable::Installer could not be downloaded; this device runs without remote access."
+            exit 0
+          }
+          $InstallArgs = "/i getscreen.msi /qn REGISTER=`"$env:GETSCREEN_EMAIL`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
+          for ($i = 1; $i -le 3; $i++) {
+            $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $InstallArgs
+            if ($proc.ExitCode -in 0, 3010) {
+              Write-Host "[Getscreen] Agent configured and running in background as $env:DEVICE_NAME." -ForegroundColor Green
+              exit 0
+            }
+            Write-Host "[Getscreen] Installer exit code $($proc.ExitCode), attempt $i/3." -ForegroundColor Yellow
+            Start-Sleep -Seconds (15 * $i)
+          }
+          Write-Host "::warning title=Getscreen install failed::This device runs without remote access."
+          exit 0
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Playwright & browser
+        working-directory: playwright-runner
+        shell: pwsh
+        env:
+          BROWSER_TYPE: ${{ inputs.browser_type }}
+          OS_VER: ${{ inputs.os_version }}
+        run: |
+          npm install --no-audit --no-fund
+          if ($env:BROWSER_TYPE -eq "firefox") {
+            npx playwright install firefox
+          } elseif ($env:BROWSER_TYPE -eq "webkit") {
+            npx playwright install webkit
+          } elseif ($env:BROWSER_TYPE -eq "msedge" -or $env:BROWSER_TYPE -eq "chrome") {
+            Write-Host "Using system $env:BROWSER_TYPE channel on $env:OS_VER"
+          } else {
+            npx playwright install chromium
+          }
+
+      - name: Run Playwright automation (${{ matrix.action_mode }})
+        working-directory: playwright-runner
+        shell: pwsh
+        env:
+          JOB_IDX: ${{ matrix.job_idx }}
+          ACTION_MODE: ${{ matrix.action_mode }}
+          SOFTWARE_CHOICE: ${{ inputs.software_choice }}
+          MANUAL_SOFTWARE_URL: ${{ inputs.manual_software_url }}
+          POST_BEHAVIOR: ${{ inputs.post_behavior }}
+          INSTALL_TIMEOUT_SEC: ${{ inputs.install_timeout_sec }}
+          BROWSER_TYPE: ${{ inputs.browser_type }}
+          HEADLESS: ${{ inputs.headless }}
+          PROXY_MODE: ${{ inputs.proxy_mode }}
+          APIFY_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
+          PROXY_COUNTRY: ${{ inputs.proxy_country }}
+          APIFY_PROXY_PASSWORD: ${{ secrets.APIFY_PROXY_PASSWORD }}
+          CUSTOM_PROXIES: ${{ secrets.CUSTOM_PROXIES }}
+          REF_URL: ${{ inputs.ref_url }}
+          REF_UA: ${{ inputs.ref_ua }}
+          REF_META: ${{ inputs.ref_meta }}
+          ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
+          DOWNLOAD_DIR: "${{ runner.temp }}/zt-downloads-${{ matrix.job_idx }}"
+        run: node src/winMain.js
+
+      - name: Native Windows Post-Install Step
+        if: matrix.action_mode == 'install'
+        shell: pwsh
+        env:
+          ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
+          POST_WAIT_SEC: ${{ inputs.post_install_wait_sec }}
+        run: |
+          $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
+          if (-not (Test-Path $metaPath)) {
+            Write-Host "::warning::No downloaded_installer.json found; skipping post-install."
+            exit 0
+          }
+          $meta = Get-Content $metaPath -Raw | ConvertFrom-Json
+          $exe = $meta.download.savedPath
+          if (-not $exe -or -not (Test-Path $exe)) {
+            Write-Host "::warning::Installer file not found on disk: $exe"
+            exit 1
+          }
+          Write-Host "Launching native Windows installer: $exe ($($meta.download.sizeBytes) bytes)"
+          $proc = Start-Process -FilePath $exe -PassThru
+          $waitSec = [Math]::Max(15, [Math]::Min(300, [int]($env:POST_WAIT_SEC)))
+          $deadline = (Get-Date).AddSeconds($waitSec)
+          while ((Get-Date) -lt $deadline) {
+            if ($proc.HasExited) {
+              Write-Host "Installer exited with code $($proc.ExitCode)"
+              break
+            }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $proc.HasExited) {
+            Write-Host "Installer still running after ${waitSec}s (PID=$($proc.Id)) — leaving clean summary."
+          }
+
+          # Capture final desktop screenshot for post-install verification
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $shotPath = Join-Path $env:ARTIFACTS_DIR "post_install_desktop.png"
+          $bmp.Save($shotPath, [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $bmp.Dispose()
+          Write-Host "Saved $shotPath"
+
+      - name: Upload screenshots, trace & metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pw-win-job-${{ matrix.job_idx }}-${{ matrix.action_mode }}
+          path: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
+          retention-days: 7

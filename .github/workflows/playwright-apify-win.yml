@@ -6,34 +6,87 @@ on:
       os_version:
         description: "Windows runner OS"
         type: choice
-        default: "windows-2022"
+        default: "windows-2025"
         options:
-          - windows-2022
           - windows-2025
+          - windows-2022
           - windows-11-arm
       getscreen_email:
         description: "Getscreen.me Account Email (blank to disable remote access)"
         required: false
         type: string
         default: ""
+      num_devices:
+        description: "Number of Devices"
+        type: choice
+        default: "1"
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+          - "6"
+          - "7"
+          - "8"
+          - "9"
+          - "10"
+      delay_between_clicks:
+        description: "Delay Between Clicks / Visits / Surfs"
+        type: choice
+        default: "0 minutes"
+        options:
+          - "0 minutes"
+          - "1-2 minutes"
+          - "2-4 minutes"
+          - "3-6 minutes"
+          - "4-8 minutes"
+          - "5-10 minutes"
+      delay_between_installs:
+        description: "Delay Between Installs"
+        type: choice
+        default: "0 minutes"
+        options:
+          - "0 minutes"
+          - "1-2 minutes"
+          - "2-4 minutes"
+          - "3-6 minutes"
+          - "4-8 minutes"
+          - "5-10 minutes"
+      keep_alive_duration:
+        description: "Timeout / Keep Runner Alive"
+        type: choice
+        default: "6 minutes"
+        options:
+          - "6 minutes"
+          - "7 minutes"
+          - "8 minutes"
+          - "9 minutes"
+          - "10 minutes"
+          - "11 minutes"
+          - "12 minutes"
       num_installs:
-        description: "Number of installs (Actor resolves download URL via internal Apify Proxy -> Windows downloads & runs installer)"
+        description: "Installs"
         type: string
         default: "1"
       num_clicks:
-        description: "Number of click-only jobs (runs inside Apify Actor with internal Apify Proxy)"
+        description: "Clicks"
         type: string
         default: "0"
       num_surfs:
-        description: "Number of surf jobs (runs inside Apify Actor with internal Apify Proxy)"
+        description: "Surfs"
         type: string
         default: "0"
-      max_concurrency:
-        description: "Max parallel Windows runners"
-        type: string
-        default: "1"
+      post_behavior:
+        description: "Behaviour"
+        type: choice
+        default: "none"
+        options:
+          - "none"
+          - "scroll"
+          - "surf"
       software_choice:
-        description: "Software & link preset"
+        description: "Software & Link"
         type: choice
         default: "04 Opera - Oliver"
         options:
@@ -51,17 +104,24 @@ on:
           - "12 Avast One - Ravix"
           - "13 AVG - Techx"
       manual_software_url:
-        description: "Manual URL (overrides Software & Link when non-empty)"
+        description: "Manual URL"
         type: string
         default: ""
-      post_behavior:
-        description: "Post-load behavior for click/surf jobs"
+      run_manual_link:
+        description: "Run Manual Link"
+        type: boolean
+        default: true
+      consecutive_failures_cancel:
+        description: "Consecutive Device Failures"
         type: choice
-        default: "none"
+        default: "3 Consecutive Failures"
         options:
-          - "none"
-          - "scroll"
-          - "surf"
+          - "0 (Disabled)"
+          - "1 Consecutive Failure"
+          - "2 Consecutive Failures"
+          - "3 Consecutive Failures"
+          - "4 Consecutive Failures"
+          - "5 Consecutive Failures"
       install_timeout_sec:
         description: "Max seconds to wait for download start inside Apify Actor"
         type: string
@@ -113,15 +173,15 @@ on:
         type: string
         default: "FR"
       ref_url:
-        description: "Referrer URL (auto-populated by zero-trust dashboard)"
+        description: "Referrer URL (managed by Referrers UI)"
         type: string
         default: ""
       ref_ua:
-        description: "User-Agent override (auto-populated by zero-trust dashboard)"
+        description: "User-Agent override (managed by Referrers UI)"
         type: string
         default: ""
       ref_meta:
-        description: "Client Hints / UA metadata JSON (auto-populated by zero-trust dashboard)"
+        description: "Client Hints / UA metadata JSON (managed by Referrers UI)"
         type: string
         default: ""
 
@@ -137,41 +197,126 @@ jobs:
           N_INST: ${{ inputs.num_installs }}
           N_CLK: ${{ inputs.num_clicks }}
           N_SURF: ${{ inputs.num_surfs }}
+          OS_VER: ${{ inputs.os_version }}
+          SW_CHOICE: ${{ inputs.software_choice }}
+          MANUAL_URL: ${{ inputs.manual_software_url }}
+          RUN_MANUAL: ${{ inputs.run_manual_link }}
+          DELAY_CLICKS: ${{ inputs.delay_between_clicks }}
+          DELAY_INSTALLS: ${{ inputs.delay_between_installs }}
         run: |
-          import json, os
+          import json, os, random, re
+          from urllib.parse import urlparse, unquote
+
           n_inst = max(0, int(os.environ.get("N_INST") or 0))
           n_clk = max(0, int(os.environ.get("N_CLK") or 0))
           n_surf = max(0, int(os.environ.get("N_SURF") or 0))
+          os_ver = os.environ.get("OS_VER") or "windows-2025"
+          sw_choice = os.environ.get("SW_CHOICE") or "04 Opera - Oliver"
+          manual_url = (os.environ.get("MANUAL_URL") or "").strip()
+          run_manual = (os.environ.get("RUN_MANUAL") or "false").lower() == "true"
+
+          def short_os(v):
+              if v == "windows-2025": return "Win25"
+              if v == "windows-2022": return "Win22"
+              if v == "windows-11-arm": return "Win11A"
+              return "Win" + v.replace("windows-", "").replace("-", "")
+
+          def slug_from_url(url):
+              GENERIC = {"track", "index", "go", "redirect", "link", "r", "out", "click", "c", "t", "u", "url"}
+              try:
+                  p = urlparse(url)
+                  path = unquote(p.path or "").rstrip("/")
+                  if path:
+                      last = path.split("/")[-1].strip()
+                      last = re.sub(r"\.(html?|php|aspx?)$", "", last, flags=re.I)
+                      slug = re.sub(r"[^A-Za-z0-9_-]", "", last)
+                      if slug and len(slug) >= 2 and slug.lower() not in GENERIC:
+                          return slug[:24]
+              except Exception:
+                  pass
+              return "MANUAL"
+
+          def short_sw(choice, murl, use_m):
+              if use_m and murl:
+                  return slug_from_url(murl)
+              cleaned = re.sub(r"^\d+\.?\s*", "", choice).strip()
+              prefix_map = {"Mob Opera": "MOB", "Opera OfferGate": "OFG", "OperaGX": "OPX", "OperaOne": "OPO", "Ad-MVN": "MVN", "AVG": "AVG", "Avast": "AVS", "Opera": "OP"}
+              for key, prefix in prefix_map.items():
+                  if cleaned.startswith(key):
+                      parts = cleaned.split(" - ", 1)
+                      list_name = parts[1].replace(" ", "") if len(parts) > 1 else ""
+                      return f"{prefix}-{list_name}" if list_name else prefix
+              return re.sub(r"[^A-Za-z0-9_-]", "", cleaned)[:20] or "SW"
+
+          delay_map = {
+              "0 minutes": (0, 0),
+              "1-2 minutes": (60, 120),
+              "2-4 minutes": (120, 240),
+              "3-6 minutes": (180, 360),
+              "4-8 minutes": (240, 480),
+              "5-10 minutes": (300, 600),
+          }
+          def sample_delay(sel):
+              lo, hi = delay_map.get(sel, (0, 0))
+              return random.randint(lo, hi) if hi > 0 else 0
+
+          d_clk = os.environ.get("DELAY_CLICKS") or "0 minutes"
+          d_inst = os.environ.get("DELAY_INSTALLS") or "0 minutes"
+
+          actions = (["install"] * n_inst) + (["click"] * n_clk) + (["surf"] * n_surf)
+          if not actions:
+              actions = ["install"]
+
+          s_os = short_os(os_ver)
+          s_sw = short_sw(sw_choice, manual_url, run_manual)
           jobs = []
-          idx = 1
-          for _ in range(n_inst):
-              jobs.append({"job_idx": idx, "action_mode": "install"})
-              idx += 1
-          for _ in range(n_clk):
-              jobs.append({"job_idx": idx, "action_mode": "click"})
-              idx += 1
-          for _ in range(n_surf):
-              jobs.append({"job_idx": idx, "action_mode": "surf"})
-              idx += 1
-          if not jobs:
-              jobs = [{"job_idx": 1, "action_mode": "install"}]
+          for i, act in enumerate(actions):
+              idx = i + 1
+              cap = act.capitalize()
+              prev = actions[i - 1] if i > 0 else None
+              if prev == "install" and act == "install":
+                  delay_sec = sample_delay(d_inst)
+              elif prev in ("click", "surf") and act in ("click", "surf"):
+                  delay_sec = sample_delay(d_clk)
+              else:
+                  delay_sec = 0
+              disp = f"{idx}-{s_os}-{s_sw}-{cap}"
+              jobs.append({
+                  "job_idx": idx,
+                  "action_mode": act,
+                  "action_cap": cap,
+                  "short_os_tag": s_os,
+                  "short_sw_tag": s_sw,
+                  "display_name": disp,
+                  "delay_seconds": delay_sec,
+              })
+              print(f"[Task Queued] {disp} | Action: {act} | Delay: {delay_sec}s")
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"matrix={json.dumps({'include': jobs})}\n")
 
   run-hybrid:
+    name: ${{ matrix.display_name }}
     needs: prepare
     runs-on: ${{ inputs.os_version }}
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_concurrency || '1') }}
+      max-parallel: ${{ fromJSON(inputs.num_devices || '1') }}
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
+      - name: Consecutive-type delay
+        if: matrix.delay_seconds > 0
+        shell: pwsh
+        run: |
+          Write-Host "[Delay] Waiting ${{ matrix.delay_seconds }}s before starting ${{ matrix.display_name }}..."
+          Start-Sleep -Seconds ${{ matrix.delay_seconds }}
+
       - name: Install Getscreen.me remote access
         if: inputs.getscreen_email != ''
         shell: pwsh
         env:
           GETSCREEN_EMAIL: ${{ inputs.getscreen_email }}
-          DEVICE_NAME: "pw-win-${{ matrix.job_idx }}-${{ matrix.action_mode }}-${{ inputs.os_version }}"
+          DEVICE_NAME: "T${{ matrix.job_idx }}-${{ matrix.short_os_tag }}-${{ matrix.short_sw_tag }}-${{ matrix.action_cap }}-${{ inputs.proxy_country || 'US' }}-#${{ github.run_number }}"
         run: |
           $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
           try {
@@ -211,6 +356,7 @@ jobs:
           JOB_IDX: ${{ matrix.job_idx }}
           SOFTWARE_CHOICE: ${{ inputs.software_choice }}
           MANUAL_SOFTWARE_URL: ${{ inputs.manual_software_url }}
+          RUN_MANUAL_LINK: ${{ inputs.run_manual_link }}
           POST_BEHAVIOR: ${{ inputs.post_behavior }}
           INSTALL_TIMEOUT_SEC: ${{ inputs.install_timeout_sec }}
           BROWSER_TYPE: ${{ inputs.browser_type }}
@@ -255,7 +401,7 @@ jobs:
           $isInstall = ($env:ACTION_MODE -eq "install")
           $isClick = ($env:ACTION_MODE -eq "click")
           $isSurf = ($env:ACTION_MODE -eq "surf")
-          $hasManual = [bool]($env:MANUAL_SOFTWARE_URL -and $env:MANUAL_SOFTWARE_URL.Trim())
+          $hasManual = ($env:RUN_MANUAL_LINK -eq "true") -and [bool]($env:MANUAL_SOFTWARE_URL -and $env:MANUAL_SOFTWARE_URL.Trim())
 
           $actorInput = @{
             numInstalls = if ($isInstall) { 1 } else { 0 }
@@ -265,7 +411,8 @@ jobs:
             behaviour = $behav
             softwareChoice = $env:SOFTWARE_CHOICE
             runManualLink = $hasManual
-            manualSoftwareUrl = ($env:MANUAL_SOFTWARE_URL ?? "").Trim()
+            manualSoftwareUrl = if ($hasManual) { ($env:MANUAL_SOFTWARE_URL ?? "").Trim() } else { "" }
+            shortHosts = @()
             proxyConfiguration = $proxyCfg
             browserType = if ($env:BROWSER_TYPE -in @("chromium","firefox","webkit")) { $env:BROWSER_TYPE } else { "chromium" }
             headless = ($env:HEADLESS -eq "true")
@@ -353,6 +500,28 @@ jobs:
             screenshotKeys = if ($item) { $item.screenshotKeys } else { @() }
             traceKey = if ($item) { $item.traceKey } else { $null }
             error = if ($item) { $item.error } else { $lastResp.statusMessage }
+          }
+
+          # Emit [LANDING-SEEN] for zero-trust dashboard lander matching
+          $finalUrlStr = if ($item -and $item.finalUrl) { [string]$item.finalUrl } else { "" }
+          $finalHost = ""
+          $finalPath = "/"
+          if ($finalUrlStr) {
+            try {
+              $u = [System.Uri]$finalUrlStr
+              $finalHost = $u.Host
+              $finalPath = if ($u.AbsolutePath) { $u.AbsolutePath } else { "/" }
+            } catch {}
+          }
+          $hostsArr = @()
+          if ($item -and $item.hostsSeen) {
+            $hostsArr = @($item.hostsSeen | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+          }
+          if ($finalHost -and ($hostsArr -notcontains $finalHost)) { $hostsArr += $finalHost }
+          if ($finalHost -or $hostsArr.Count -gt 0) {
+            $lh = if ($finalHost) { $finalHost } else { $hostsArr[-1] }
+            $lcsv = ($hostsArr | Select-Object -Unique) -join ","
+            Write-Host "[LANDING-SEEN] job=$($env:JOB_IDX) n=1 step=actor host=$lh path=$finalPath hosts=$lcsv"
           }
 
           $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
@@ -5867,6 +6036,7 @@ jobs:
           SOFTWARE_CHOICE: ${{ inputs.software_choice }}
           BROWSER_TYPE: ${{ inputs.browser_type }}
           POST_WAIT_SEC: ${{ inputs.post_install_wait_sec }}
+          KEEP_ALIVE_DURATION: ${{ inputs.keep_alive_duration }}
         run: |
           $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
           if (-not (Test-Path $metaPath)) { Write-Host "::warning::No downloaded_installer.json found; skipping post-install."; exit 0 }
@@ -5949,8 +6119,11 @@ jobs:
           Set-Content -Path $launcherPath -Value $launcher -Encoding utf8
           $launcherLog = Join-Path $env:ARTIFACTS_DIR "installer_launch.log"
 
-          $budget = [Math]::Max(600, [Math]::Min(900, [int]($env:POST_WAIT_SEC) + 480))
-          if ($actualSoftware -eq "avast") { $budget = 1320 }
+          $kaMins = 6
+          if ($env:KEEP_ALIVE_DURATION -match '(\d+)') { $kaMins = [Math]::Max(2, [int]$Matches[1]) }
+          $budget = [Math]::Min($kaMins * 60, [Math]::Max(300, [int]($env:POST_WAIT_SEC) + 480))
+          if ($actualSoftware -eq "avast") { $budget = [Math]::Max($budget, $kaMins * 60) }
+          Write-Host "[KeepAlive] Timeout / Keep Runner Alive budget set to ${budget}s ($($env:KEEP_ALIVE_DURATION))."
           $env:ZT_POST_ONLY = "1"
           $handlerPath = "$env:RUNNER_TEMP\zt-handler\auto_handler.py"
 
@@ -5975,7 +6148,14 @@ jobs:
             Write-Host "[PostInstall] Handler exited with code $($proc.ExitCode)."
           }
           Get-Content $launcherLog -ErrorAction SilentlyContinue
-          $installFailed = $actualSoftware -eq "avast" -and -not (Test-Path "$env:TEMP\software_downloaded_success.flag")
+          $binOpened = Test-Path "$env:TEMP\software_downloaded_success.flag"
+          if ($binOpened -and (Test-Path $exe)) {
+            "BINARY_FOUND=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "[BinaryFound] Marked BINARY_FOUND=true for $exe" -ForegroundColor Green
+          } else {
+            "BINARY_FOUND=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          $installFailed = $actualSoftware -eq "avast" -and -not $binOpened
 
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -5987,6 +6167,12 @@ jobs:
           $g.Dispose(); $bmp.Dispose()
           Write-Host "Saved $shotPath"
           if ($installFailed) { Write-Host "::error::Avast did not install. See the [INSTALL] lines above."; exit 1 }
+
+      - name: Binary Found
+        if: "matrix.action_mode == 'install' && env.BINARY_FOUND == 'true'"
+        shell: pwsh
+        run: |
+          Write-Host "[BinaryFound] Installer downloaded via Apify Actor and opened on Windows runner (job=${{ matrix.job_idx }}, display=${{ matrix.display_name }})."
 
       - name: Upload metadata & desktop screenshot
         if: always()

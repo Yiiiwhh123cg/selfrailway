@@ -460,8 +460,19 @@ jobs:
         shell: pwsh
         env:
           GETSCREEN_EMAIL: ${{ env.LIVE_EMAIL != '' && env.LIVE_EMAIL != '__SL_EMPTY__' && env.LIVE_EMAIL || inputs.getscreen_email }}
-          DEVICE_NAME: "T${{ matrix.job_idx }}-${{ matrix.short_os_tag }}-${{ matrix.short_sw_tag }}-${{ matrix.action_cap }}-${{ inputs.proxy_country || 'US' }}-#${{ github.run_number }}"
+          TASK_INDEX: ${{ matrix.job_idx }}
+          SHORT_OS: ${{ matrix.short_os_tag }}
+          ORIG_SW: ${{ matrix.short_sw_tag }}
+          ORIG_ACT: ${{ matrix.action_mode }}
+          ORIG_CC: ${{ inputs.proxy_country || 'US' }}
+          RUN_NO: ${{ github.run_number }}
         run: |
+          $effAct = if ($env:LIVE_ACTION) { $env:LIVE_ACTION.ToLower() } else { $env:ORIG_ACT.ToLower() }
+          $effActCap = if ($effAct) { $effAct.Substring(0,1).ToUpper() + $effAct.Substring(1) } else { "Task" }
+          $effSw = if ($env:LIVE_TAG -and $env:LIVE_TAG -ne "__SL_EMPTY__") { $env:LIVE_TAG } else { $env:ORIG_SW }
+          $effCc = if ($env:LIVE_PROXY_COUNTRY -and $env:LIVE_PROXY_COUNTRY -ne "__SL_EMPTY__") { $env:LIVE_PROXY_COUNTRY.ToUpper() } else { $env:ORIG_CC.ToUpper() }
+          $env:DEVICE_NAME = "T$($env:TASK_INDEX)-$($env:SHORT_OS)-$($effSw)-$($effActCap)-$($effCc)-#$($env:RUN_NO)"
+          Write-Host "[Getscreen] Using live device identity: $env:DEVICE_NAME" -ForegroundColor Cyan
           $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
           try {
             Invoke-WebRequest -Uri "https://getscreen.me/download/getscreen.msi" -OutFile $msi -TimeoutSec 60
@@ -779,7 +790,7 @@ jobs:
 
       - name: "Dismiss Privacy Settings OOBE"
         id: dismiss_privacy
-        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install' && inputs.os_version == 'windows-11-arm'"
         shell: pwsh
         timeout-minutes: 4
         continue-on-error: true
@@ -868,7 +879,7 @@ jobs:
          python -u $pyPath
          Start-Sleep -Seconds 2
       - name: "Gate - privacy dialog clear"
-        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install' && inputs.os_version == 'windows-11-arm'"
         shell: pwsh
         timeout-minutes: 1
         continue-on-error: true
@@ -879,7 +890,7 @@ jobs:
          }
          Write-Host "Gate passed - continuing" -ForegroundColor Green
       - name: "Block WSL / Windows Terminal popups (prevents covering Avast)"
-        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install' && inputs.os_version == 'windows-11-arm'"
         shell: pwsh
         timeout-minutes: 2
         continue-on-error: true
@@ -899,7 +910,7 @@ jobs:
          }
          Write-Host "[WSL-Block] Done" -ForegroundColor Green
       - name: "Close Interfering Windows Before Edge Launch"
-        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
+        if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install' && inputs.os_version == 'windows-11-arm'"
         shell: pwsh
         timeout-minutes: 1
         continue-on-error: true

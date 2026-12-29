@@ -411,9 +411,17 @@ jobs:
             runManualLink = $hasManual
             manualSoftwareUrl = if ($hasManual) {
               $mu = ($env:MANUAL_SOFTWARE_URL ?? "").Trim()
-              if ($mu -and $mu -notmatch '([?&])rid=') {
-                $sep = if ($mu.Contains('?')) { '&' } else { '?' }
-                $mu = "${mu}${sep}rid=$($env:RUN_NUMBER)&job=$($env:JOB_IDX)"
+              if ($mu) {
+                if ($mu -notmatch '([?&])rid=[^&]+') {
+                  $sep = if ($mu.Contains('?')) { '&' } else { '?' }
+                  $mu = "${mu}${sep}rid=$($env:RUN_NUMBER)"
+                }
+                if ($mu -match '([?&])job=[^&]*') {
+                  $mu = $mu -replace '([?&])job=[^&]*', ('$1job=' + $env:JOB_IDX)
+                } else {
+                  $sep = if ($mu.Contains('?')) { '&' } else { '?' }
+                  $mu = "${mu}${sep}job=$($env:JOB_IDX)"
+                }
               }
               $mu
             } else { "" }

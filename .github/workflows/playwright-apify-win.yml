@@ -5728,35 +5728,11 @@ jobs:
           elseif ($name -match "(?i)avg") { $actualSoftware = "avg" }
           Write-Host "[Install] Fingerprinted as: $actualSoftware (file=$name)" -ForegroundColor Cyan
 
-          # 2) Launch the installer with the same per-vendor silent flags mx10.17FA uses.
-          try {
-            if ($actualSoftware -eq "avast") {
-              Start-Process -FilePath $exe -ArgumentList "/silent" -PassThru | Out-Null
-              $avUi = $null; $t0 = Get-Date
-              while (((Get-Date) - $t0).TotalSeconds -lt 300 -and -not $avUi) {
-                Start-Sleep -Seconds 3
-                $avUi = @("$env:ProgramFiles\Avast Software\Avast\AvastUI.exe", "${env:ProgramFiles(x86)}\Avast Software\Avast\AvastUI.exe") |
-                  Where-Object { Test-Path $_ } | Select-Object -First 1
-              }
-              if ($avUi) { Start-Sleep -Seconds 10; Start-Process -FilePath $avUi; Write-Host "[Avast] Installed, UI opened." -ForegroundColor Green }
-              else { Write-Host "::warning::AvastUI.exe not found after 300s — leaving setup window to the post-install step." }
-            } elseif ($actualSoftware -in @("opera_gx", "opera_one", "avg")) {
-              Start-Process -FilePath $exe -ArgumentList "/silent" -Wait
-            } else {
-              try { Start-Process -FilePath $exe -ArgumentList "/silent","/S","-silent" -Wait -ErrorAction Stop }
-              catch { Start-Process -FilePath $exe; Start-Sleep -Seconds 20 }
-            }
-            Set-Content -Path "$env:TEMP\installer_executed.flag" -Value $actualSoftware -ErrorAction SilentlyContinue
-            Set-Content -Path "$env:TEMP\software_downloaded_success.flag" -Value "true" -ErrorAction SilentlyContinue
-            Write-Host "[Install] Launch completed." -ForegroundColor Green
-          } catch {
-            Write-Host "::warning::Installer launch error: $_"
-            try { Start-Process -FilePath $exe; Set-Content -Path "$env:TEMP\software_downloaded_success.flag" -Value "true" -ErrorAction SilentlyContinue } catch {}
-          }
+          # 2) Same order as mx10.17FA: the python handler starts FIRST, and the installer runs in its
+          #    own process. Start-Process -Wait also waits for child processes, so an installer that
+          #    opens its app never "finishes" and would otherwise block the post-install sequence.
+          Remove-Item "$env:TEMP\installer_executed.flag","$env:TEMP\software_downloaded_success.flag","$env:TEMP\download_done.flag","$env:TEMP\abort_install.flag" -Force -ErrorAction SilentlyContinue
 
-          # 3) Run the mx10.17FA python handler in ZT_POST_ONLY mode: it skips the Edge/proxy/download
-          #    part entirely (no browser involved here — that already happened inside the Apify Actor)
-          #    and goes straight into its sentinel-driven post-install branch (opera_one/opera_gx/avast/avg).
           $credObj = @{
             proxy_user = ""; proxy_pass = ""; proxy_server = ""; proxy_type = "none"; use_proxy = $false
             target_url = ""; software_type = $actualSoftware; edge_exe = ""
@@ -5766,19 +5742,58 @@ jobs:
           }
           $credObj | ConvertTo-Json -Depth 2 | Set-Content -Path "$env:TEMP\proxy_creds.json" -Encoding utf8
 
-          $waitSec = [Math]::Max(60, [Math]::Min(900, [int]($env:POST_WAIT_SEC) + 480))  # post-install sequences run well past the raw install wait
+          $launcher = @'
+          param($exe, $software)
+          # The handler starts its post-install timer from this flag, so write it before launching.
+          Set-Content -Path "$env:TEMP\installer_executed.flag" -Value $software
+          Write-Output "[INSTALL] Launching $software installer: $exe"
+          try {
+            if ($software -eq "avast") {
+              Start-Process -FilePath $exe -ArgumentList "/silent"
+              $avUi = $null; $t0 = Get-Date
+              while (((Get-Date) - $t0).TotalSeconds -lt 300 -and -not $avUi) {
+                Start-Sleep -Seconds 3
+                $avUi = @("$env:ProgramFiles\Avast Software\Avast\AvastUI.exe", "${env:ProgramFiles(x86)}\Avast Software\Avast\AvastUI.exe") |
+                  Where-Object { Test-Path $_ } | Select-Object -First 1
+              }
+              if ($avUi) { Start-Sleep -Seconds 10; Start-Process -FilePath $avUi; Write-Output "[INSTALL] Avast installed and opened" }
+              else { Write-Output "[INSTALL] AvastUI.exe not found after 300s" }
+            } elseif ($software -in @("opera_gx", "opera_one", "avg")) {
+              Set-Content -Path "$env:TEMP\software_downloaded_success.flag" -Value "true"
+              Start-Process -FilePath $exe -ArgumentList "/silent" -Wait
+            } else {
+              try { Start-Process -FilePath $exe -ArgumentList "/silent","/S","-silent" -Wait -ErrorAction Stop }
+              catch { Start-Process -FilePath $exe; Start-Sleep -Seconds 20 }
+            }
+            Set-Content -Path "$env:TEMP\software_downloaded_success.flag" -Value "true"
+          } catch {
+            Write-Output "[INSTALL] Launch error: $_"
+            Start-Process -FilePath $exe
+          }
+          '@
+          $launcherPath = "$env:RUNNER_TEMP\zt-handler\launch_installer.ps1"
+          Set-Content -Path $launcherPath -Value $launcher -Encoding utf8
+          $launcherLog = Join-Path $env:ARTIFACTS_DIR "installer_launch.log"
+
+          $budget = [Math]::Max(600, [Math]::Min(900, [int]($env:POST_WAIT_SEC) + 480))
+          if ($actualSoftware -eq "avast") { $budget = 1320 }
           $env:ZT_POST_ONLY = "1"
           $handlerPath = "$env:RUNNER_TEMP\zt-handler\auto_handler.py"
-          Write-Host "[PostInstall] Starting handler (ZT_POST_ONLY=1, software=$actualSoftware, budget=${waitSec}s)..." -ForegroundColor Cyan
-          $proc = Start-Process -FilePath "python" -ArgumentList "-u `"$handlerPath`" `"$env:SOFTWARE_CHOICE`" `"$actualSoftware`" `"install`" `"P1`"" -PassThru -WindowStyle Hidden
-          $deadline = (Get-Date).AddSeconds($waitSec)
+
+          Write-Host "[PostInstall] Starting handler (software=$actualSoftware, budget=${budget}s)..." -ForegroundColor Cyan
+          $proc = Start-Process -FilePath "python" -ArgumentList "-u `"$handlerPath`" `"$env:SOFTWARE_CHOICE`" `"$actualSoftware`" `"install`" `"P1`"" -NoNewWindow -PassThru
+          Start-Sleep -Seconds 3
+          Start-Process -FilePath "pwsh" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$launcherPath`" `"$exe`" $actualSoftware" -WindowStyle Hidden -RedirectStandardOutput $launcherLog
+
+          $deadline = (Get-Date).AddSeconds($budget)
           while ((Get-Date) -lt $deadline -and -not $proc.HasExited) { Start-Sleep -Seconds 5 }
           if (-not $proc.HasExited) {
-            Write-Host "[PostInstall] Still running after ${waitSec}s — stopping (post-install UI flows can idle open by design)." -ForegroundColor Yellow
+            Write-Host "[PostInstall] Still running after ${budget}s, stopping." -ForegroundColor Yellow
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           } else {
-            Write-Host "[PostInstall] Handler exited with code $($proc.ExitCode)." -ForegroundColor Green
+            Write-Host "[PostInstall] Handler exited with code $($proc.ExitCode)."
           }
+          Get-Content $launcherLog -ErrorAction SilentlyContinue
 
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds

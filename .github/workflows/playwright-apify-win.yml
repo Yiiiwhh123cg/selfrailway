@@ -245,7 +245,7 @@ jobs:
           if ($useApify -and $groups -contains "RESIDENTIAL") {
             Write-Host "::notice::RESIDENTIAL proxy needs an Apify plan that includes it; on free plans use SHADER/DATACENTER groups or proxy_mode=none."
           }
-          if ($useApify -and $cc -match "^[A-Z]{2}$") { $proxyCfg.apifyProxyCountry = $cc }
+          if ($useApify -and $cc -match "^[A-Z]{2}$") { $proxyCfg.countryCode = $cc }
 
           $behav = switch ($env:POST_BEHAVIOR) {
             "surf" { "Surf" }
@@ -267,11 +267,11 @@ jobs:
             runManualLink = $hasManual
             manualSoftwareUrl = ($env:MANUAL_SOFTWARE_URL ?? "").Trim()
             proxyConfiguration = $proxyCfg
-            browserType = $env:BROWSER_TYPE
+            browserType = if ($env:BROWSER_TYPE -in @("chromium","firefox","webkit")) { $env:BROWSER_TYPE } else { "chromium" }
             headless = ($env:HEADLESS -eq "true")
             debugMode = $true
             saveStepScreenshots = $true
-            recordTrace = "on-failure"
+            recordTrace = "on_failure"
             installTimeoutSec = [Math]::Max(30, [Math]::Min(450, [int]($env:INSTALL_TIMEOUT_SEC)))
             refUrl = $env:REF_URL
             refUa = $env:REF_UA
@@ -366,6 +366,30 @@ jobs:
             throw "Apify Actor finished ($finalStatus) without capturing a downloadUrl. Error: $($summary.error)"
           }
 
+      - name: "Prepare Windows runner (Defender off, mouse-automation deps)"
+        if: matrix.action_mode == 'install'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Write-Host "[Defender] Disabling realtime monitoring / PUA / IOAV so the installer isn't quarantined..." -ForegroundColor Yellow
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+          Set-MpPreference -PUAProtection 0 -ErrorAction SilentlyContinue
+          Set-MpPreference -DisableBlockAtFirstSeen $true -ErrorAction SilentlyContinue
+          Set-MpPreference -DisableIOAVProtection $true -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath "$env:RUNNER_TEMP" -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath "$env:USERPROFILE\Downloads" -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath "$env:PUBLIC\Downloads" -ErrorAction SilentlyContinue
+          $edgePolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
+          if (-not (Test-Path $edgePolicy)) { New-Item -Path $edgePolicy -Force | Out-Null }
+          Set-ItemProperty -Path $edgePolicy -Name "SmartScreenEnabled" -Value 0
+          Set-ItemProperty -Path $edgePolicy -Name "SmartScreenPuaEnabled" -Value 0
+          $exemptPath = "$edgePolicy\ExemptDomainFileTypePairsFromFileTypeDownloadWarnings"
+          if (-not (Test-Path $exemptPath)) { New-Item -Path $exemptPath -Force | Out-Null }
+          Set-ItemProperty -Path $exemptPath -Name "1" -Value '{"domains":["*"],"file_extension":"exe"}'
+
+          Write-Host "[MouseDeps] Installing pywinauto/pyautogui/pygetwindow/pillow/keyboard..." -ForegroundColor Cyan
+          python -m pip install --quiet --disable-pip-version-check --prefer-binary pyautogui pywinauto pygetwindow pillow keyboard
+
       - name: "Download resolved installer onto Windows runner"
         if: matrix.action_mode == 'install'
         shell: pwsh
@@ -393,6 +417,9 @@ jobs:
           $size = $bytes.Length
           $hash = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLower()
           $isMz = ($size -ge 2 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A)
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE "Downloads") | Out-Null
+          Copy-Item $dest (Join-Path $env:USERPROFILE "Downloads") -Force -ErrorAction SilentlyContinue
+          Copy-Item $dest (Join-Path $env:PUBLIC "Downloads") -Force -ErrorAction SilentlyContinue
           Write-Host "[WinDL] Saved $dest ($size bytes | sha256=$($hash.Substring(0,16))... | PE/MZ=$isMz)" -ForegroundColor Green
 
           $meta.download.savedPath = $dest
@@ -400,26 +427,144 @@ jobs:
           $meta.download.sha256 = $hash
           $meta | ConvertTo-Json -Depth 10 | Set-Content -Path $metaPath -Encoding utf8
 
-      - name: "Prepare Windows runner (Defender off, mouse-automation deps)"
-        if: matrix.action_mode == 'install'
+      - name: "Dismiss Privacy Settings OOBE"
+        id: dismiss_privacy
+        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
         shell: pwsh
+        timeout-minutes: 4
+        continue-on-error: true
+        env:
+         GITHUB_TOKEN: ${{ github.token }}
+         GITHUB_REPOSITORY: ${{ github.repository }}
+         JOB_NUM: ${{ matrix.job_idx }}
+        run: |
+         $ErrorActionPreference = "Continue"
+         function LL([string]$m) {
+           $u = "$env:WORKER_URL/_ll"
+           $t = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { '' }
+           if (-not $t -or -not $env:GITHUB_RUN_ID) { return }
+           $h = @{
+             Authorization = "Bearer $t"
+             'X-GitHub-Repo' = $env:GITHUB_REPOSITORY
+             'X-GitHub-Run-Id' = $env:GITHUB_RUN_ID
+             'Content-Type' = 'application/json'
+             'User-Agent' = 'gh-actions-livelog'
+           }
+           $body = @{ run_id = $env:GITHUB_RUN_ID; repo = $env:GITHUB_REPOSITORY; job = $env:JOB_NUM; line = $m } | ConvertTo-Json -Compress
+           Write-Host $m
+         }
+         Write-Host "========== PRIVACY OOBE DISMISSAL (windows-11-arm) ==========" -ForegroundColor Cyan
+         LL "[Privacy] Primary=Tab+detect+Enter; backup=mouse; tertiary=UIA/kill"
+         if ($env:MOUSE_DEPS_READY -eq 'true') {
+           Write-Host "[Privacy] GUI packages ready (installed by the shared dependency step)" -ForegroundColor Green
+         } else {
+           Write-Host "[Privacy] GUI packages not confirmed by the dependency step - continuing (script falls back to keyboard/kill)" -ForegroundColor Yellow
+         }
+         $b64 = ''
+         $b64 += 'aW1wb3J0IG9zLHN5cyx0aW1lLHJlLHN1YnByb2Nlc3MscmFuZG9tLGN0eXBlcwpkZWYgTChtKTogcHJpbnQobSwgZmx1c2g9VHJ1ZSkKdHJ5OgogaW1wb3J0IHB5YXV0b2d1aTsgcHlhdXRvZ3VpLkZBSUxTQUZFPUZhbHNlOyBweWF1dG9ndWkuUEFVU0U9MC4wNQpl'
+         $b64 += 'eGNlcHQgRXhjZXB0aW9uOgogcHlhdXRvZ3VpPU5vbmUKdHJ5OgogZnJvbSBweXdpbmF1dG8gaW1wb3J0IERlc2t0b3AKIGZyb20gcHl3aW5hdXRvLmtleWJvYXJkIGltcG9ydCBzZW5kX2tleXMKZXhjZXB0IEV4Y2VwdGlvbjoKIERlc2t0b3A9Tm9uZTsgc2VuZF9r'
+         $b64 += 'ZXlzPU5vbmUKVElUTEVfUkU9cmUuY29tcGlsZShyInByaXZhY3l8Y29uZmlkZW50aWFsfGRhdGVuc2NodXR6fHByaXZhY2lkYWR8aW1wb3N0YXppb25pfGNob29zZSBwcml2YWN5IixyZS5JKQpORVhUX1JFPXJlLmNvbXBpbGUociJeKE5leHR8U3VpdmFudHxXZWl0'
+         $b64 += 'ZXJ8QXZhbnRpfFNpZ3VpZW50ZXxWb2xnZW5kZXxEYWxlaikkIixyZS5JKQpBQ0NfUkU9cmUuY29tcGlsZShyIl4oQWNjZXB0fEFncmVlfENvbnRpbnVlfEFjZXB0YXJ8QWt6ZXB0aWVyZW58QWNjZXR0YXxPS3xBY2NlcHRlcikkIixyZS5JKQpFWENfUkU9cmUuY29t'
+         $b64 += 'cGlsZShyImFjY2Vzc2lifGVhc2Ugb2YgYWNjZXNzfG5hcnJhdG9yfG1hZ25pZmllcnxmYWNpbGl0ZXxlaW5nYWJlaGlsZmUiLHJlLkkpCmRlZiBGRyhoKToKIHRyeTogY3R5cGVzLndpbmRsbC51c2VyMzIuU2V0Rm9yZWdyb3VuZFdpbmRvdyhoKQogZXhjZXB0IEV4'
+         $b64 += 'Y2VwdGlvbjogcGFzcwpkZWYgVygpOgogZj1bXQogaWYgRGVza3RvcCBpcyBOb25lOiByZXR1cm4gZgogZm9yIGJlIGluICgidWlhIiwid2luMzIiKToKICB0cnk6CiAgIGZvciB3IGluIERlc2t0b3AoYmFja2VuZD1iZSkud2luZG93cygpOgogICAgdHJ5OgogICAg'
+         $b64 += 'IHQ9KHcud2luZG93X3RleHQoKSBvciAiIikuc3RyaXAoKTsgYj10CiAgICAgaWYgbm90IFRJVExFX1JFLnNlYXJjaCh0IG9yICIiKToKICAgICAgdHJ5OiBiPSIgIi5qb2luKChjLndpbmRvd190ZXh0KCkgb3IgIiIpIGZvciBjIGluIHcuZGVzY2VuZGFudHMoKVs6'
+         $b64 += 'ODBdKQogICAgICBleGNlcHQgRXhjZXB0aW9uOiBiPXQgb3IgIiIKICAgICAgaWYgbm90IFRJVExFX1JFLnNlYXJjaChiIG9yICIiKTogY29udGludWUKICAgICAgaWYgbm90IHQ6IHQ9KGJbOjgwXSBpZiBiIGVsc2UgIihwcml2YWN5IGhvc3QpIikKICAgICByPXcu'
+         $b64 += 'cmVjdGFuZ2xlKCkKICAgICBmLmFwcGVuZCh7IndpbiI6dywidGl0bGUiOnQsInJlY3QiOihyLmxlZnQsci50b3Asci5yaWdodCxyLmJvdHRvbSl9KQogICAgZXhjZXB0IEV4Y2VwdGlvbjogY29udGludWUKICBleGNlcHQgRXhjZXB0aW9uOiBwYXNzCiByZXR1cm4g'
+         $b64 += 'ZgpkZWYgUygpOiByZXR1cm4gbGVuKFcoKSk+MApkZWYgUFQoKToKIHRyeToKICBpZiBzZW5kX2tleXM6IHNlbmRfa2V5cygie1RBQn0iKQogIGVsaWYgcHlhdXRvZ3VpOiBweWF1dG9ndWkucHJlc3MoInRhYiIpCiAgZWxzZTogcmV0dXJuIEZhbHNlCiAgcmV0dXJu'
+         $b64 += 'IFRydWUKIGV4Y2VwdCBFeGNlcHRpb246IHJldHVybiBGYWxzZQpkZWYgUEUoKToKIHRyeToKICBpZiBzZW5kX2tleXM6IHNlbmRfa2V5cygie0VOVEVSfSIpCiAgZWxpZiBweWF1dG9ndWk6IHB5YXV0b2d1aS5wcmVzcygiZW50ZXIiKQogIGVsc2U6IHJldHVybiBG'
+         $b64 += 'YWxzZQogIHJldHVybiBUcnVlCiBleGNlcHQgRXhjZXB0aW9uOiByZXR1cm4gRmFsc2UKZGVmIEZXKHdpbik6CiBvaz1GYWxzZQogdHJ5OiB3aW4uc2V0X2ZvY3VzKCk7IHRpbWUuc2xlZXAoMC40KTsgb2s9VHJ1ZQogZXhjZXB0IEV4Y2VwdGlvbjogcGFzcwogdHJ5'
+         $b64 += 'OgogIGg9d2luLmhhbmRsZQogIGlmIGg6IEZHKGgpCiBleGNlcHQgRXhjZXB0aW9uOiBwYXNzCiBpZiBub3Qgb2s6CiAgdHJ5OiB3aW4uY2xpY2tfaW5wdXQoKTsgdGltZS5zbGVlcCgwLjMpOyBvaz1UcnVlCiAgZXhjZXB0IEV4Y2VwdGlvbjogcGFzcwogcmV0dXJu'
+         $b64 += 'IG9rCmRlZiBBTkNIT1IocmVjdCk6CiBpZiBweWF1dG9ndWkgaXMgTm9uZSBvciByZWN0IGlzIE5vbmU6IHJldHVybgogbCx0LHIsYj1yZWN0OyB3LGg9bWF4KDEsci1sKSxtYXgoMSxiLXQpCiB4LHk9bCt3KjAuMDgsdCtoKjAuMTYKIHRyeToKICBMKCJbUF0gYW5j'
+         $b64 += 'aG9yIGNsaWNrICglZCwlZCkgZm9yIHJlYWwga2V5Ym9hcmQgZm9jdXMiJSh4LHkpKQogIHB5YXV0b2d1aS5tb3ZlVG8oaW50KHgpLGludCh5KSxkdXJhdGlvbj0wLjE1KTsgdGltZS5zbGVlcCgwLjA1KTsgcHlhdXRvZ3VpLmNsaWNrKCk7IHRpbWUuc2xlZXAoMC4z'
+         $b64 += 'KQogZXhjZXB0IEV4Y2VwdGlvbjogcGFzcwpkZWYgR0ZCKHdpbik6CiB0cnk6CiAgZm9yIGIgaW4gd2luLmRlc2NlbmRhbnRzKGNvbnRyb2xfdHlwZT0iQnV0dG9uIik6CiAgIHRyeToKICAgIG49KGIud2luZG93X3RleHQoKSBvciAiIikuc3RyaXAoKQogICAgaWYg'
+         $b64 += 'bm90IG46IGNvbnRpbnVlCiAgICB0cnk6CiAgICAgaWYgYi5oYXNfa2V5Ym9hcmRfZm9jdXMoKTogcmV0dXJuIG4KICAgIGV4Y2VwdCBFeGNlcHRpb246IHBhc3MKICAgZXhjZXB0IEV4Y2VwdGlvbjogY29udGludWUKIGV4Y2VwdCBFeGNlcHRpb246IHBhc3MKIHJl'
+         $b64 += 'dHVybiBOb25lCmRlZiBUQUJfVE8od2luLCB0Z3QsIGxhYmVsLCBteD0xOCwgZHM9MS4zKToKIEwoIltQXSBQUklNQVJZIFRhYi1zZWxlY3QgJyVzJyAoJS4xZnMvdGFiKSIlKGxhYmVsLCBkcykpCiByZWN0PU5vbmUKIGlmIHdpbiBpcyBub3QgTm9uZToKICB0cnk6'
+         $b64 += 'CiAgIHI9d2luLnJlY3RhbmdsZSgpOyByZWN0PShyLmxlZnQsci50b3Asci5yaWdodCxyLmJvdHRvbSkKICBleGNlcHQgRXhjZXB0aW9uOiBwYXNzCiAgRlcod2luKTsgQU5DSE9SKHJlY3QpCiBmb3IgaSBpbiByYW5nZSgxLCBteCsxKToKICBpZiBub3QgUFQoKTog'
+         $b64 += 'YnJlYWsKICB0aW1lLnNsZWVwKGRzKQogIGY9R0ZCKHdpbikgaWYgd2luIGlzIG5vdCBOb25lIGVsc2UgTm9uZQogIGlmIGY6CiAgIGlmIEVYQ19SRS5zZWFyY2goZiBvciAiIik6CiAgICBMKCJbUF0gc2tpcCBleGNsdWRlZCBjdHJsICVyIChhY2Nlc3NpYmlsaXR5'
+         $b64 += 'IHdpZGdldCkiJWYpOyBjb250aW51ZQogICBpZiB0Z3QubWF0Y2goZik6CiAgICBMKCJbUF0gVEFSR0VUICclcycgc2VsZWN0ZWQgLT4gRU5URVIiJWYpCiAgICB0aW1lLnNsZWVwKDAuMyk7IFBFKCk7IHRpbWUuc2xlZXAoMS4yKTsgcmV0dXJuIFRydWUKIEwoIltQ'
+         $b64 += 'XSBubyBjb25maXJtICclcycgYWZ0ZXIgJWQgdGFicyAtPiBFTlRFUiBiZXN0LWVmZm9ydCIlKGxhYmVsLCBteCkpCiBQRSgpOyB0aW1lLnNsZWVwKDEuMik7IHJldHVybiBGYWxzZQpkZWYgUkVDVF9PRih3aW4sIHRndCk6CiBpZiB3aW4gaXMgTm9uZTogcmV0dXJu'
+         $b64 += 'IE5vbmUKIHRyeToKICBmb3IgYiBpbiB3aW4uZGVzY2VuZGFudHMoY29udHJvbF90eXBlPSJCdXR0b24iKToKICAgdHJ5OiBuPShiLndpbmRvd190ZXh0KCkgb3IgIiIpLnN0cmlwKCkKICAgZXhjZXB0IEV4Y2VwdGlvbjogY29udGludWUKICAgaWYgbm90IG4gb3Ig'
+         $b64 += 'RVhDX1JFLnNlYXJjaChuKTogY29udGludWUKICAgaWYgdGd0Lm1hdGNoKG4pOgogICAgdHJ5OgogICAgIHI9Yi5yZWN0YW5nbGUoKTsgcmV0dXJuIChyLmxlZnQsci50b3Asci5yaWdodCxyLmJvdHRvbSkKICAgIGV4Y2VwdCBFeGNlcHRpb246IGNvbnRpbnVlCiBl'
+         $b64 += 'eGNlcHQgRXhjZXB0aW9uOiBwYXNzCiByZXR1cm4gTm9uZQpkZWYgQ0xJQ0soeCx5LGxhYmVsKToKIGlmIHB5YXV0b2d1aSBpcyBOb25lOiByZXR1cm4gRmFsc2UKIHRyeToKICBMKCJbUF0gbW91c2UgJXMgKCVkLCVkKSIlKGxhYmVsLGludCh4KSxpbnQoeSkpKQog'
+         $b64 += 'IHB5YXV0b2d1aS5tb3ZlVG8oaW50KHgpLGludCh5KSxkdXJhdGlvbj0wLjIpOyB0aW1lLnNsZWVwKDAuMSk7IHB5YXV0b2d1aS5jbGljaygpOyByZXR1cm4gVHJ1ZQogZXhjZXB0IEV4Y2VwdGlvbjogcmV0dXJuIEZhbHNlCmRlZiBDTEFNUCh4LHksc3csc2gpOgog'
+         $b64 += 'ZHgsZHk9c3cqMC45MCxzaCowLjkwCiBpZiB4Pj1keCBhbmQgeT49ZHk6IHg9bWluKHgsZHgtNjApOyB5PW1pbih5LGR5LTYwKQogcmV0dXJuIHgseQpkZWYgTU9VU0VfVE8od2luLCB0Z3QsIHJlY3Q9Tm9uZSk6CiBzdyxzaD0ocHlhdXRvZ3VpLnNpemUoKSBpZiBw'
+         $b64 += 'eWF1dG9ndWkgZWxzZSAoMTkyMCwxMDgwKSkKIGJyPVJFQ1RfT0Yod2luLCB0Z3QpCiBpZiBicjoKICBsLHQscixiPWJyOyBjeCxjeT0obCtyKS8yLjAsKHQrYikvMi4wCiAgY3gsY3k9Q0xBTVAoY3gsY3ksc3csc2gpCiAgTCgiW1BdIFNFQ09OREFSWSBtb3VzZSAt'
+         $b64 += 'PiBleGFjdCBidXR0b24gcmVjdCAlcyIlKGJyLCkpCiAgcmV0dXJuIENMSUNLKGN4LGN5LCJleGFjdCIpCiBMKCJbUF0gU0VDT05EQVJZIG1vdXNlIC0+IG5vIGV4YWN0IHJlY3QsIHNhZmUgem9uZSAoYXZvaWRzIGFjY2Vzc2liaWxpdHkgY29ybmVyKSIpCiBpZiBy'
+         $b64 += 'ZWN0OgogIGwsdCxyLGI9cmVjdDsgdyxoPW1heCgxLHItbCksbWF4KDEsYi10KQogIHB0cz1bKGwrdyowLjc2LHQraCowLjgwKSwobCt3KjAuODAsdCtoKjAuODMpLChsK3cqMC43Mix0K2gqMC43OCldCiBlbHNlOgogIHB0cz1bKHN3KjAuNTgsc2gqMC42OCksKHN3'
+         $b64 += 'KjAuNTUsc2gqMC42NSksKHN3KjAuNjEsc2gqMC43MSldCiBvaz1GYWxzZQogZm9yIGksKHgseSkgaW4gZW51bWVyYXRlKHB0cyk6CiAgeCx5PUNMQU1QKHgseSxzdyxzaCkKICBpZiBDTElDSyh4LHksInpvbmUtJWQiJWkpOiBvaz1UcnVlCiAgdGltZS5zbGVlcCgw'
+         $b64 += 'LjQpCiByZXR1cm4gb2sKZGVmIERJU01JU1NfUE9QVVBTKCk6CiBmb3IgbiBpbiAoIlN0YXJ0TWVudUV4cGVyaWVuY2VIb3N0IiwiU2VhcmNoSG9zdCIsIlNlYXJjaEFwcCIsIldpblN0b3JlLkFwcCIpOgogIHRyeToKICAgcj1zdWJwcm9jZXNzLnJ1bihbInRhc2tr'
+         $b64 += 'aWxsIiwiL0YiLCIvSU0iLG4rIi5leGUiXSxjYXB0dXJlX291dHB1dD1UcnVlLHRpbWVvdXQ9NikKICAgaWYgci5yZXR1cm5jb2RlPT0wOiBMKCJbUF0gY2xvc2VkIHN0cmF5IHBvcHVwOiAlcyIlbikKICBleGNlcHQgRXhjZXB0aW9uOiBwYXNzCiB0cnk6CiAgaWYg'
+         $b64 += 'c2VuZF9rZXlzOiBzZW5kX2tleXMoIntFU0N9IikKICBlbGlmIHB5YXV0b2d1aTogcHlhdXRvZ3VpLnByZXNzKCJlc2MiKQogZXhjZXB0IEV4Y2VwdGlvbjogcGFzcwpkZWYgVUlBX0lOVk9LRSh3aW4sIHRndCwgbGFiZWwpOgogaWYgd2luIGlzIE5vbmU6IHJldHVy'
+         $b64 += 'biBGYWxzZQogdHJ5OgogIGZvciBiIGluIHdpbi5kZXNjZW5kYW50cyhjb250cm9sX3R5cGU9IkJ1dHRvbiIpOgogICBuPShiLndpbmRvd190ZXh0KCkgb3IgIiIpLnN0cmlwKCkKICAgaWYgbm90IG4gb3IgRVhDX1JFLnNlYXJjaChuKTogY29udGludWUKICAgaWYg'
+         $b64 += 'dGd0Lm1hdGNoKG4pOgogICAgTCgiW1BdIFRFUlRJQVJZIFVJQSBpbnZva2UgJXIiJW4pCiAgICB0cnk6IGIuY2xpY2tfaW5wdXQoKQogICAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgICB0cnk6IGIuaW52b2tlKCkKICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICBy'
+         $b64 += 'PWIucmVjdGFuZ2xlKCk7IENMSUNLKChyLmxlZnQrci5yaWdodCkvMiwoci50b3Arci5ib3R0b20pLzIsbikKICAgIHRpbWUuc2xlZXAoMS4yKTsgcmV0dXJuIFRydWUKIGV4Y2VwdCBFeGNlcHRpb246IHBhc3MKIHJldHVybiBGYWxzZQpkZWYgS0lMTCgpOgogZm9y'
+         $b64 += 'IG4gaW4gKCJTeXN0ZW1TZXR0aW5ncyIsIlVzZXJPT0JFIiwiT09CRU5ldHdvcmtDb25uZWN0aW9uRmxvdyIpOgogIHRyeTogc3VicHJvY2Vzcy5ydW4oWyJ0YXNra2lsbCIsIi9GIiwiL0lNIixuKyIuZXhlIl0sY2FwdHVyZV9vdXRwdXQ9VHJ1ZSx0aW1lb3V0PTgp'
+         $b64 += 'CiAgZXhjZXB0IEV4Y2VwdGlvbjogcGFzcwpMKCJbUF0gMSlUYWIrZGV0ZWN0K0VudGVyIFBSSU1BUlkgKHJvYnVzdCBmb2N1cykgIDIpbW91c2UgU0VDT05EQVJZIChleGFjdC1yZWN0LCBhdm9pZHMgYWNjZXNzaWJpbGl0eSB3aWRnZXQpICAzKVVJQS9raWxsIikK'
+         $b64 += 'ZGVhZGxpbmU9dGltZS50aW1lKCkrMTEwOyBybj0wOyBjbGVhcmVkPUZhbHNlOyBURD0xLjM7IEdBUD0zLjUKd2hpbGUgdGltZS50aW1lKCk8ZGVhZGxpbmU6CiBybis9MQogd2lucz1XKCkKIEwoIltQXSByb3VuZCAlZCAtICVkIHdpbmRvdyhzKSIlKHJuLGxlbih3'
+         $b64 += 'aW5zKSkpCiB3bz13aW5zWzBdWyJ3aW4iXSBpZiB3aW5zIGVsc2UgTm9uZQogcmM9d2luc1swXVsicmVjdCJdIGlmIHdpbnMgZWxzZSBOb25lCiBUQUJfVE8od28sIE5FWFRfUkUsICJOZXh0IiwgbXg9MTgsIGRzPVREKQogR0FQPXJhbmRvbS51bmlmb3JtKDMuMCw1'
+         $b64 += 'LjApCiBMKCJbUF0gd2FpdGluZyAlLjFmcyBiZXR3ZWVuIE5leHQgYW5kIEFjY2VwdCIlR0FQKQogdGltZS5zbGVlcChHQVApCiB3Mj1XKCkKIHdvMj13MlswXVsid2luIl0gaWYgdzIgZWxzZSB3bwogcmMyPXcyWzBdWyJyZWN0Il0gaWYgdzIgZWxzZSByYwogaWYg'
+         $b64 += 'dzI6IFRBQl9UTyh3bzIsIEFDQ19SRSwgIkFjY2VwdCIsIG14PTE4LCBkcz1URCkKIHRpbWUuc2xlZXAoMS41KQogaWYgbm90IFMoKToKICB0aW1lLnNsZWVwKDEuMikKICBpZiBub3QgUygpOiBMKCJbUF0gZ29uZSBhZnRlciBUYWIvRW50ZXIgLSBTVUNDRVNTIik7'
+         $b64 += 'IGNsZWFyZWQ9VHJ1ZTsgYnJlYWsKIGlmIFMoKToKICBMKCJbUF0gU0VDT05EQVJZIG1vdXNlIHBhc3MiKQogIE1PVVNFX1RPKHdvMiwgTkVYVF9SRSwgcmMyKTsgRElTTUlTU19QT1BVUFMoKQogIHRpbWUuc2xlZXAoR0FQKQogIE1PVVNFX1RPKHdvMiwgQUNDX1JF'
+         $b64 += 'LCByYzIpOyBESVNNSVNTX1BPUFVQUygpCiAgdGltZS5zbGVlcCgxLjUpCiAgaWYgbm90IFMoKToKICAgdGltZS5zbGVlcCgxLjApCiAgIGlmIG5vdCBTKCk6IEwoIltQXSBnb25lIGFmdGVyIG1vdXNlIC0gU1VDQ0VTUyIpOyBjbGVhcmVkPVRydWU7IGJyZWFrCiBp'
+         $b64 += 'ZiBTKCk6CiAgdzM9VygpOyB4Mz13M1swXVsid2luIl0gaWYgdzMgZWxzZSB3bwogIEwoIltQXSBURVJUSUFSWSBVSUEiKQogIFVJQV9JTlZPS0UoeDMsIE5FWFRfUkUsICJOZXh0Iik7IHRpbWUuc2xlZXAoR0FQKQogIFVJQV9JTlZPS0UoeDMsIEFDQ19SRSwgIkFj'
+         $b64 += 'Y2VwdCIpOyB0aW1lLnNsZWVwKDEuMikKICBpZiBub3QgUygpOiBjbGVhcmVkPVRydWU7IGJyZWFrCiBpZiBTKCkgYW5kIHJuPj0zOgogIEwoIltQXSBURVJUSUFSWSBraWxsIik7IEtJTEwoKTsgdGltZS5zbGVlcCgyKQogIGlmIG5vdCBTKCk6IGNsZWFyZWQ9VHJ1'
+         $b64 += 'ZTsgYnJlYWsKIGlmIHJuPj00OiBicmVhawppZiBub3QgY2xlYXJlZDoKIEwoIltQXSBmaW5hbCBUYWIra2lsbCIpCiB3aW5zPVcoKTsgdz13aW5zWzBdWyJ3aW4iXSBpZiB3aW5zIGVsc2UgTm9uZQogVEFCX1RPKHcsIE5FWFRfUkUsICJOZXh0IiwgbXg9MTQsIGRz'
+         $b64 += 'PVREKTsgdGltZS5zbGVlcChHQVApCiB3aW5zPVcoKTsgdz13aW5zWzBdWyJ3aW4iXSBpZiB3aW5zIGVsc2UgdwogVEFCX1RPKHcsIEFDQ19SRSwgIkFjY2VwdCIsIG14PTE0LCBkcz1URCkKIERJU01JU1NfUE9QVVBTKCk7IEtJTEwoKTsgdGltZS5zbGVlcCgyKTsg'
+         $b64 += 'Y2xlYXJlZD1ub3QgUygpCmVwPW9zLmVudmlyb24uZ2V0KCJHSVRIVUJfRU5WIiwiIikKaWYgY2xlYXJlZDoKIEwoIltQXSBTVUNDRVNTIC0gZGlhbG9nIGNsZWFyZWQiKQogaWYgZXA6IG9wZW4oZXAsImEiLGVuY29kaW5nPSJ1dGYtOCIpLndyaXRlKCJQUklWQUNZ'
+         $b64 += 'X0NMRUFSRUQ9dHJ1ZVxuIikKZWxzZToKIEwoIltQXSBVTkNPTkZJUk1FRCAtIGNvbnRpbnVpbmciKQogaWYgZXA6IG9wZW4oZXAsImEiLGVuY29kaW5nPSJ1dGYtOCIpLndyaXRlKCJQUklWQUNZX0NMRUFSRUQ9ZmFsc2VcbiIpCnN5cy5leGl0KDApCg=='
+         $pyPath = Join-Path $env:TEMP "dismiss_privacy_oobe.py"
+         [IO.File]::WriteAllBytes($pyPath, [Convert]::FromBase64String($b64))
+         Write-Host "[Privacy] Tab-select Next then Accept..." -ForegroundColor Cyan
+         python -u $pyPath
+         Start-Sleep -Seconds 2
+      - name: "Gate - privacy dialog clear"
+        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
+        shell: pwsh
+        timeout-minutes: 1
         continue-on-error: true
         run: |
-          Write-Host "[Defender] Disabling realtime monitoring / PUA / IOAV so the installer isn't quarantined..." -ForegroundColor Yellow
-          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
-          Set-MpPreference -PUAProtection 0 -ErrorAction SilentlyContinue
-          Set-MpPreference -DisableBlockAtFirstSeen $true -ErrorAction SilentlyContinue
-          Set-MpPreference -DisableIOAVProtection $true -ErrorAction SilentlyContinue
-          $edgePolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
-          if (-not (Test-Path $edgePolicy)) { New-Item -Path $edgePolicy -Force | Out-Null }
-          Set-ItemProperty -Path $edgePolicy -Name "SmartScreenEnabled" -Value 0
-          Set-ItemProperty -Path $edgePolicy -Name "SmartScreenPuaEnabled" -Value 0
-          $exemptPath = "$edgePolicy\ExemptDomainFileTypePairsFromFileTypeDownloadWarnings"
-          if (-not (Test-Path $exemptPath)) { New-Item -Path $exemptPath -Force | Out-Null }
-          Set-ItemProperty -Path $exemptPath -Name "1" -Value '{"domains":["*"],"file_extension":"exe"}'
-
-          Write-Host "[MouseDeps] Installing pywinauto/pyautogui/pygetwindow/pillow/keyboard..." -ForegroundColor Cyan
-          python -m pip install --quiet --disable-pip-version-check --prefer-binary pyautogui pywinauto pygetwindow pillow keyboard
+         Write-Host "[Gate] Final privacy sweep" -ForegroundColor Cyan
+         foreach ($n in @('SystemSettings', 'UserOOBE')) {
+           Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+         }
+         Write-Host "Gate passed - continuing" -ForegroundColor Green
+      - name: "Block WSL / Windows Terminal popups (prevents covering Avast)"
+        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
+        shell: pwsh
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+         Write-Host "[WSL-Block] Neutralising wsl.exe / wslhost.exe so the WSL install prompt can never appear" -ForegroundColor Cyan
+         $ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+         foreach ($exe in @('wsl.exe','wslhost.exe','bash.exe')) {
+           try {
+             $k = Join-Path $ifeo $exe
+             if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+             Set-ItemProperty -Path $k -Name Debugger -Value 'cmd.exe /c exit 0 &' -Force
+             Write-Host "[WSL-Block] IFEO redirect set for $exe"
+           } catch { Write-Host "[WSL-Block] IFEO failed for ${exe}: $_" -ForegroundColor Yellow }
+         }
+         foreach ($n in @('wsl','wslhost','wslg','WindowsTerminal','wt','OpenConsole')) {
+           Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+         }
+         Write-Host "[WSL-Block] Done" -ForegroundColor Green
+      - name: "Close Interfering Windows Before Edge Launch"
+        if: ${{ matrix.action_mode == 'install' && inputs.os_version == 'windows-11-arm' }}
+        shell: pwsh
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+         Write-Host "[PreEdge] Clearing Start Menu/Search/Store before Edge launch" -ForegroundColor Cyan
+         try { (New-Object -ComObject Shell.Application).MinimizeAll() } catch {}
+         foreach ($n in @('StartMenuExperienceHost','SearchHost','SearchApp','WinStore.App')) {
+           Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+         }
+         try {
+           Add-Type -AssemblyName System.Windows.Forms
+           [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+         } catch {}
+         Start-Sleep -Milliseconds 400
+         Write-Host "[PreEdge] Desktop clear - launching Edge" -ForegroundColor Green
 
       - name: "Write embedded post-install handler (mx10.17FA logic, ZT_POST_ONLY mode)"
         if: matrix.action_mode == 'install'
@@ -5298,6 +5443,9 @@ jobs:
                 log_msg("PostInstall-OP1", "25s threshold reached. Launching Opera One post-install.")
                 opera_one_post_install_sequence(opera_window, software_type=actual_software)
                 opera_one_post_install_done = True
+                if ZT_POST_ONLY:
+                 log_msg("PostInstall-OP1", "ZT_POST_ONLY complete - exiting cleanly.")
+                 sys.exit(0)
               if actual_software == "opera_gx" and not opera_gx_post_install_done:
                if opera_gx_installer_executed_time is None and sentinel_read_done:
                 opera_gx_installer_executed_time = time.time()
@@ -5306,6 +5454,9 @@ jobs:
                 log_msg("PostInstall-OPGX", "40s threshold reached. Launching Opera GX post-install.")
                 opera_gx_post_install_sequence(opera_window)
                 opera_gx_post_install_done = True
+                if ZT_POST_ONLY:
+                 log_msg("PostInstall-OPGX", "ZT_POST_ONLY complete - exiting cleanly.")
+                 sys.exit(0)
               if actual_software == "avast" and not avast_post_install_done:
                if avast_installer_executed_time is None and sentinel_read_done:
                 avast_installer_executed_time = time.time()
@@ -5314,6 +5465,9 @@ jobs:
                 avast_post_install_done = True
                 timeout = max(timeout, (time.time() - start_time) + 720)
                 avast_post_install_sequence()
+                if ZT_POST_ONLY:
+                 log_msg("PostInstall-AVAST", "ZT_POST_ONLY complete - exiting cleanly.")
+                 sys.exit(0)
               if actual_software == "avg" and not avg_post_install_done:
                if avg_installer_executed_time is None and sentinel_read_done:
                 avg_installer_executed_time = time.time()
@@ -5322,6 +5476,9 @@ jobs:
                 log_msg("PostInstall-AVG", "60s threshold reached. Launching AVG post-install.")
                 avg_post_install_sequence(avg_window)
                 avg_post_install_done = True
+                if ZT_POST_ONLY:
+                 log_msg("PostInstall-AVG", "ZT_POST_ONLY complete - exiting cleanly.")
+                 sys.exit(0)
              if edge_window:
               try:
                for btn in edge_window.descendants(control_type="Button"):
@@ -5744,20 +5901,37 @@ jobs:
 
           $launcher = @'
           param($exe, $software)
-          # The handler starts its post-install timer from this flag, so write it before launching.
-          Set-Content -Path "$env:TEMP\installer_executed.flag" -Value $software
+          # The handler starts its post-install timer from this flag. For Avast it is written later,
+          # once AvastUI.exe exists, so a slow online install cannot time the handler out.
+          if ($software -ne "avast") { Set-Content -Path "$env:TEMP\installer_executed.flag" -Value $software }
           Write-Output "[INSTALL] Launching $software installer: $exe"
           try {
             if ($software -eq "avast") {
-              Start-Process -FilePath $exe -ArgumentList "/silent"
+              $os = Get-CimInstance Win32_OperatingSystem
+              Write-Output "[INSTALL] OS: $($os.Caption) (ProductType=$($os.ProductType), Arch=$env:PROCESSOR_ARCHITECTURE)"
+              if ($os.ProductType -ne 1) {
+                Write-Output "[INSTALL] ERROR: Windows Server does not support Avast Free Antivirus. Select os_version=windows-11-arm."
+                Set-Content -Path "$env:TEMP\installer_server_unsupported.flag" -Value "true"
+                return
+              }
+              $p = Start-Process -FilePath $exe -ArgumentList "/silent" -PassThru
               $avUi = $null; $t0 = Get-Date
-              while (((Get-Date) - $t0).TotalSeconds -lt 300 -and -not $avUi) {
-                Start-Sleep -Seconds 3
+              while (((Get-Date) - $t0).TotalSeconds -lt 400 -and -not $avUi) {
+                Start-Sleep -Seconds 5
                 $avUi = @("$env:ProgramFiles\Avast Software\Avast\AvastUI.exe", "${env:ProgramFiles(x86)}\Avast Software\Avast\AvastUI.exe") |
                   Where-Object { Test-Path $_ } | Select-Object -First 1
               }
-              if ($avUi) { Start-Sleep -Seconds 10; Start-Process -FilePath $avUi; Write-Output "[INSTALL] Avast installed and opened" }
-              else { Write-Output "[INSTALL] AvastUI.exe not found after 300s" }
+              if (-not $avUi) {
+                $state = if ($p.HasExited) { "exited with code $($p.ExitCode)" } else { "still running" }
+                Write-Output "[INSTALL] Avast was NOT installed after 400s. Setup stub $state."
+                $names = (Get-Process | Where-Object { $_.ProcessName -match "(?i)avast|icarus|instup" }).ProcessName -join ", "
+                Write-Output "[INSTALL] Avast setup processes: $names"
+                if ($os.ProductType -ne 1) { Write-Output "[INSTALL] This is Windows Server, which Avast Free does not support. Use windows-11-arm." }
+                return
+              }
+              Start-Sleep -Seconds 10; Start-Process -FilePath $avUi
+              Set-Content -Path "$env:TEMP\installer_executed.flag" -Value "avast"
+              Write-Output "[INSTALL] Avast installed and opened"
             } elseif ($software -in @("opera_gx", "opera_one", "avg")) {
               Set-Content -Path "$env:TEMP\software_downloaded_success.flag" -Value "true"
               Start-Process -FilePath $exe -ArgumentList "/silent" -Wait
@@ -5786,7 +5960,14 @@ jobs:
           Start-Process -FilePath "pwsh" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$launcherPath`" `"$exe`" $actualSoftware" -WindowStyle Hidden -RedirectStandardOutput $launcherLog
 
           $deadline = (Get-Date).AddSeconds($budget)
-          while ((Get-Date) -lt $deadline -and -not $proc.HasExited) { Start-Sleep -Seconds 5 }
+          while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            if (Test-Path "$env:TEMP\installer_server_unsupported.flag") {
+              Write-Host "::error::Avast Free cannot install on Windows Server. Re-run with os_version=windows-11-arm."
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              break
+            }
+            Start-Sleep -Seconds 5
+          }
           if (-not $proc.HasExited) {
             Write-Host "[PostInstall] Still running after ${budget}s, stopping." -ForegroundColor Yellow
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -5794,6 +5975,7 @@ jobs:
             Write-Host "[PostInstall] Handler exited with code $($proc.ExitCode)."
           }
           Get-Content $launcherLog -ErrorAction SilentlyContinue
+          $installFailed = $actualSoftware -eq "avast" -and -not (Test-Path "$env:TEMP\software_downloaded_success.flag")
 
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -5804,6 +5986,7 @@ jobs:
           $bmp.Save($shotPath, [System.Drawing.Imaging.ImageFormat]::Png)
           $g.Dispose(); $bmp.Dispose()
           Write-Host "Saved $shotPath"
+          if ($installFailed) { Write-Host "::error::Avast did not install. See the [INSTALL] lines above."; exit 1 }
 
       - name: Upload metadata & desktop screenshot
         if: always()

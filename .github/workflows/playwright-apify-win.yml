@@ -140,10 +140,6 @@ on:
           - chrome
           - firefox
           - webkit
-      headless:
-        description: "Run Actor browser headless"
-        type: boolean
-        default: true
       proxy_mode:
         description: "Proxy source (apify runs INSIDE Apify Actor so free plans work)"
         type: choice
@@ -360,7 +356,7 @@ jobs:
           POST_BEHAVIOR: ${{ inputs.post_behavior }}
           INSTALL_TIMEOUT_SEC: ${{ inputs.install_timeout_sec }}
           BROWSER_TYPE: ${{ inputs.browser_type }}
-          HEADLESS: ${{ inputs.headless }}
+          HEADLESS: "true"
           PROXY_MODE: ${{ inputs.proxy_mode }}
           APIFY_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
           PROXY_COUNTRY: ${{ inputs.proxy_country }}

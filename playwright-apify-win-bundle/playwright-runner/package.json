@@ -1,0 +1,12 @@
+{
+  "name": "zt-playwright-win-runner",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node src/winMain.js"
+  },
+  "dependencies": {
+    "playwright": "^1.49.1"
+  }
+}

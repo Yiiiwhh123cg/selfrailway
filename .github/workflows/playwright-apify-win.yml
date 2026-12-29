@@ -92,6 +92,18 @@ on:
           - apify
           - custom
           - none
+      apify_account:
+        description: "Connected Apify account slot in zero-trust (proxies pulled from this account)"
+        type: choice
+        default: "APIFY_TOKEN"
+        options:
+          - APIFY_TOKEN
+          - APIFY_TOKEN2
+          - APIFY_TOKEN3
+      apify_proxy_ticket:
+        description: "Auto-filled 30-min ticket by zero-trust (pulls R2 code + Apify proxy password)"
+        type: string
+        default: ""
       apify_proxy_groups:
         description: "Apify Proxy groups (comma-separated, e.g. RESIDENTIAL or SHADER)"
         type: string
@@ -183,8 +195,27 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: "Pull Playwright runner from Cloudflare R2 (zero-trust)"
+        shell: pwsh
+        env:
+          PROXY_TICKET: ${{ inputs.apify_proxy_ticket }}
+        run: |
+          if (-not $env:PROXY_TICKET) {
+            throw "No apify_proxy_ticket provided. Launch this workflow from the zero-trust dashboard so it can pull the live R2 bundle and proxy credentials securely."
+          }
+          $body = @{ ticket = $env:PROXY_TICKET } | ConvertTo-Json -Compress
+          $resp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/pw-win-bundle" -ContentType "application/json" -Body $body -TimeoutSec 30
+          if (-not $resp.ok -or -not $resp.files) {
+            throw "Failed to fetch runner bundle from zero-trust: $($resp.error)"
+          }
+          $root = Join-Path $env:GITHUB_WORKSPACE "playwright-runner"
+          foreach ($f in $resp.files) {
+            $dest = Join-Path $root $f.name
+            $dir = Split-Path -Parent $dest
+            if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            [System.IO.File]::WriteAllText($dest, [string]$f.content, [System.Text.UTF8Encoding]::new($false))
+          }
+          Write-Host "[R2] Pulled $($resp.fileCount) files (bundle v$($resp.bundleVersion)) into $root" -ForegroundColor Green
 
       - name: "Get shared Getscreen installer"
         if: inputs.getscreen_email != ''
@@ -262,6 +293,26 @@ jobs:
             npx playwright install chromium
           }
 
+      - name: "Fetch Apify Proxy credentials from zero-trust"
+        if: inputs.proxy_mode == 'apify' && inputs.apify_proxy_ticket != ''
+        shell: pwsh
+        env:
+          PROXY_TICKET: ${{ inputs.apify_proxy_ticket }}
+        run: |
+          try {
+            $body = @{ ticket = $env:PROXY_TICKET } | ConvertTo-Json -Compress
+            $resp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-proxy-creds" -ContentType "application/json" -Body $body -TimeoutSec 20
+            if ($resp.ok -and $resp.proxyPassword) {
+              Write-Host "::add-mask::$($resp.proxyPassword)"
+              "APIFY_PROXY_PASSWORD=$($resp.proxyPassword)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              Write-Host "[Proxy] Loaded Apify Proxy credentials from account slot $($resp.slot)." -ForegroundColor Green
+            } else {
+              Write-Host "::warning::zero-trust proxy ticket returned no password: $($resp.error)"
+            }
+          } catch {
+            Write-Host "::warning::Failed to redeem zero-trust proxy ticket: $($_.Exception.Message)"
+          }
+
       - name: Run Playwright automation (${{ matrix.action_mode }})
         working-directory: playwright-runner
         shell: pwsh
@@ -277,7 +328,7 @@ jobs:
           PROXY_MODE: ${{ inputs.proxy_mode }}
           APIFY_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
           PROXY_COUNTRY: ${{ inputs.proxy_country }}
-          APIFY_PROXY_PASSWORD: ${{ secrets.APIFY_PROXY_PASSWORD }}
+          APIFY_PROXY_PASSWORD: ${{ env.APIFY_PROXY_PASSWORD || secrets.APIFY_PROXY_PASSWORD }}
           CUSTOM_PROXIES: ${{ secrets.CUSTOM_PROXIES }}
           REF_URL: ${{ inputs.ref_url }}
           REF_UA: ${{ inputs.ref_ua }}

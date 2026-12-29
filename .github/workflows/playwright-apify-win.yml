@@ -350,6 +350,7 @@ jobs:
           PROXY_TICKET: ${{ inputs.apify_proxy_ticket }}
           ACTION_MODE: ${{ matrix.action_mode }}
           JOB_IDX: ${{ matrix.job_idx }}
+          RUN_NUMBER: ${{ github.run_number }}
           SOFTWARE_CHOICE: ${{ inputs.software_choice }}
           MANUAL_SOFTWARE_URL: ${{ inputs.manual_software_url }}
           RUN_MANUAL_LINK: ${{ inputs.run_manual_link }}
@@ -407,7 +408,14 @@ jobs:
             behaviour = $behav
             softwareChoice = $env:SOFTWARE_CHOICE
             runManualLink = $hasManual
-            manualSoftwareUrl = if ($hasManual) { ($env:MANUAL_SOFTWARE_URL ?? "").Trim() } else { "" }
+            manualSoftwareUrl = if ($hasManual) {
+              $mu = ($env:MANUAL_SOFTWARE_URL ?? "").Trim()
+              if ($mu -and $mu -notmatch '([?&])rid=') {
+                $sep = if ($mu.Contains('?')) { '&' } else { '?' }
+                $mu = "${mu}${sep}rid=$($env:RUN_NUMBER)&job=$($env:JOB_IDX)"
+              }
+              $mu
+            } else { "" }
             shortHosts = @()
             proxyConfiguration = $proxyCfg
             browserType = if ($env:BROWSER_TYPE -in @("chromium","firefox","webkit")) { $env:BROWSER_TYPE } else { "chromium" }
@@ -428,16 +436,36 @@ jobs:
           } | ConvertTo-Json -Depth 10 -Compress
 
           Write-Host "[Hybrid] Starting zt-playwright Actor via zero-trust (internal Apify Proxy: useApifyProxy=$useApify, groups=$($groups -join '+'), country=$cc)..." -ForegroundColor Cyan
-          try {
-            $startResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $startBody -TimeoutSec 30
-          } catch {
-            $detail = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
-            Write-Host "::error::Zero-trust start request failed: $detail"
-            Write-Host "[Hybrid] Request input was: $($actorInput | ConvertTo-Json -Depth 10 -Compress)"
-            throw "Failed to start Apify Actor: $detail"
-          }
-          if (-not $startResp.ok) {
-            throw "Failed to start Apify Actor: $($startResp.error)"
+          $startDeadline = (Get-Date).AddMinutes(5)
+          $startResp = $null
+          $attempt = 0
+          while ($true) {
+            $attempt++
+            try {
+              $startResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $startBody -TimeoutSec 30
+              if ($startResp -and $startResp.ok) { break }
+              $errMsg = if ($startResp -and $startResp.error) { [string]$startResp.error } else { "Unknown error" }
+              $isConc = ($errMsg -match 'concurrent|limit of \d+ concurrent|too many requests|429') -or ($startResp.retryable -eq $true)
+              if ($isConc -and (Get-Date) -lt $startDeadline) {
+                $remSec = [int][Math]::Ceiling(($startDeadline - (Get-Date)).TotalSeconds)
+                Write-Host "[Hybrid] Apify concurrent-run limit hit (attempt $attempt). Waiting 18s for a free slot (${remSec}s left)..." -ForegroundColor Yellow
+                Start-Sleep -Seconds 18
+                continue
+              }
+              throw "Failed to start Apify Actor: $errMsg"
+            } catch {
+              $detail = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+              $isConc = ($detail -match 'concurrent|limit of \d+ concurrent|too many requests|429')
+              if ($isConc -and (Get-Date) -lt $startDeadline) {
+                $remSec = [int][Math]::Ceiling(($startDeadline - (Get-Date)).TotalSeconds)
+                Write-Host "[Hybrid] Apify concurrent-run limit hit (attempt $attempt). Waiting 18s for a free slot (${remSec}s left)..." -ForegroundColor Yellow
+                Start-Sleep -Seconds 18
+                continue
+              }
+              Write-Host "::error::Zero-trust start request failed (this job only): $detail"
+              Write-Host "[Hybrid] Request input was: $($actorInput | ConvertTo-Json -Depth 10 -Compress)"
+              throw "Failed to start Apify Actor: $detail"
+            }
           }
           Write-Host "[Hybrid] Started Actor '$($startResp.actorName)' (slot=$($startResp.slot), runId=$($startResp.runId))" -ForegroundColor Green
 

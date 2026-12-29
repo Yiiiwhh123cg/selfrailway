@@ -15,7 +15,7 @@ on:
         description: "Getscreen.me Account Email (blank to disable remote access)"
         required: false
         type: string
-        default: "fatradez@proton.me"
+        default: ""
       num_installs:
         description: "Number of installs (Actor resolves download URL via internal Apify Proxy -> Windows downloads & runs installer)"
         type: string
@@ -231,11 +231,20 @@ jobs:
           $useApify = ($env:PROXY_MODE -eq "apify")
           $groups = @()
           if ($env:APIFY_PROXY_GROUPS) {
-            $groups = $env:APIFY_PROXY_GROUPS.Split(",") | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ -and $_ -notin @("AUTO","DEFAULT","NONE","ALL") }
+            # @() forces an array even when only ONE group remains (PowerShell unrolls
+            # single-item pipeline output into a scalar string -> Apify rejects it).
+            $groups = @(
+              $env:APIFY_PROXY_GROUPS.Split(",") |
+                ForEach-Object { $_.Trim().ToUpper() } |
+                Where-Object { $_ -and $_ -notin @("AUTO","DEFAULT","NONE","ALL") }
+            )
           }
           $cc = ($env:PROXY_COUNTRY ?? "").Trim().ToUpper()
           $proxyCfg = @{ useApifyProxy = $useApify }
-          if ($useApify -and $groups.Count -gt 0) { $proxyCfg.apifyProxyGroups = $groups }
+          if ($useApify -and $groups.Count -gt 0) { $proxyCfg.apifyProxyGroups = [string[]]$groups }
+          if ($useApify -and $groups -contains "RESIDENTIAL") {
+            Write-Host "::notice::RESIDENTIAL proxy needs an Apify plan that includes it; on free plans use SHADER/DATACENTER groups or proxy_mode=none."
+          }
           if ($useApify -and $cc -match "^[A-Z]{2}$") { $proxyCfg.apifyProxyCountry = $cc }
 
           $behav = switch ($env:POST_BEHAVIOR) {
@@ -276,7 +285,14 @@ jobs:
           } | ConvertTo-Json -Depth 10 -Compress
 
           Write-Host "[Hybrid] Starting zt-playwright Actor via zero-trust (internal Apify Proxy: useApifyProxy=$useApify, groups=$($groups -join '+'), country=$cc)..." -ForegroundColor Cyan
-          $startResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $startBody -TimeoutSec 30
+          try {
+            $startResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $startBody -TimeoutSec 30
+          } catch {
+            $detail = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+            Write-Host "::error::Zero-trust start request failed: $detail"
+            Write-Host "[Hybrid] Request input was: $($actorInput | ConvertTo-Json -Depth 10 -Compress)"
+            throw "Failed to start Apify Actor: $detail"
+          }
           if (-not $startResp.ok) {
             throw "Failed to start Apify Actor: $($startResp.error)"
           }
@@ -291,7 +307,13 @@ jobs:
           while ((Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 8
             $pollBody = @{ ticket = $env:PROXY_TICKET; op = "status"; runId = $runId; datasetId = $dsId } | ConvertTo-Json -Compress
-            $lastResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $pollBody -TimeoutSec 30
+            try {
+              $lastResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $pollBody -TimeoutSec 30
+            } catch {
+              $detail = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+              Write-Host "[Hybrid] Poll request failed (will retry): $detail" -ForegroundColor Yellow
+              continue
+            }
             if (-not $lastResp.ok) {
               Write-Host "[Hybrid] Poll warning: $($lastResp.error)" -ForegroundColor Yellow
               continue

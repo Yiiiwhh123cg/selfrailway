@@ -17,15 +17,15 @@ on:
         type: string
         default: "fatradez@proton.me"
       num_installs:
-        description: "Number of installs (download + native Windows post-install)"
+        description: "Number of installs (Actor resolves download URL via internal Apify Proxy -> Windows downloads & runs installer)"
         type: string
         default: "1"
       num_clicks:
-        description: "Number of click-only jobs (cancels any leaked download)"
+        description: "Number of click-only jobs (runs inside Apify Actor with internal Apify Proxy)"
         type: string
         default: "0"
       num_surfs:
-        description: "Number of surf jobs (cancels any leaked download)"
+        description: "Number of surf jobs (runs inside Apify Actor with internal Apify Proxy)"
         type: string
         default: "0"
       max_concurrency:
@@ -63,7 +63,7 @@ on:
           - "scroll"
           - "surf"
       install_timeout_sec:
-        description: "Max seconds to wait for download to start"
+        description: "Max seconds to wait for download start inside Apify Actor"
         type: string
         default: "120"
       post_install_wait_sec:
@@ -71,21 +71,21 @@ on:
         type: string
         default: "90"
       browser_type:
-        description: "Playwright browser engine (msedge uses pre-installed Windows Edge)"
+        description: "Browser label (used for Actor / Windows download UA)"
         type: choice
         default: "msedge"
         options:
-          - chromium
           - msedge
+          - chromium
           - chrome
           - firefox
           - webkit
       headless:
-        description: "Run browser headless (false recommended on Windows)"
+        description: "Run Actor browser headless"
         type: boolean
-        default: false
+        default: true
       proxy_mode:
-        description: "Proxy source"
+        description: "Proxy source (apify runs INSIDE Apify Actor so free plans work)"
         type: choice
         default: "apify"
         options:
@@ -93,7 +93,7 @@ on:
           - custom
           - none
       apify_account:
-        description: "Connected Apify account slot in zero-trust (proxies pulled from this account)"
+        description: "Connected Apify account slot in zero-trust"
         type: choice
         default: "APIFY_TOKEN"
         options:
@@ -101,7 +101,7 @@ on:
           - APIFY_TOKEN2
           - APIFY_TOKEN3
       apify_proxy_ticket:
-        description: "Auto-filled 30-min ticket by zero-trust (pulls R2 code + Apify proxy password)"
+        description: "Auto-filled 30-min ticket by zero-trust"
         type: string
         default: ""
       apify_proxy_groups:
@@ -129,342 +129,86 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      max_par: ${{ steps.plan.outputs.max_par }}
+      matrix: ${{ steps.build.outputs.matrix }}
     steps:
-      - name: Build job matrix
-        id: plan
+      - id: build
         shell: python
         env:
           N_INST: ${{ inputs.num_installs }}
-          N_CLICK: ${{ inputs.num_clicks }}
+          N_CLK: ${{ inputs.num_clicks }}
           N_SURF: ${{ inputs.num_surfs }}
-          MAX_C: ${{ inputs.max_concurrency }}
         run: |
           import json, os
+          n_inst = max(0, int(os.environ.get("N_INST") or 0))
+          n_clk = max(0, int(os.environ.get("N_CLK") or 0))
+          n_surf = max(0, int(os.environ.get("N_SURF") or 0))
           jobs = []
           idx = 1
-          for mode, raw in [("install", os.environ["N_INST"]), ("click", os.environ["N_CLICK"]), ("surf", os.environ["N_SURF"])]:
-              n = max(0, int((raw or "0").strip() or "0"))
-              for _ in range(n):
-                  jobs.append({"job_idx": idx, "action_mode": mode})
-                  idx += 1
+          for _ in range(n_inst):
+              jobs.append({"job_idx": idx, "action_mode": "install"})
+              idx += 1
+          for _ in range(n_clk):
+              jobs.append({"job_idx": idx, "action_mode": "click"})
+              idx += 1
+          for _ in range(n_surf):
+              jobs.append({"job_idx": idx, "action_mode": "surf"})
+              idx += 1
           if not jobs:
-              raise SystemExit("No jobs requested (set num_installs, num_clicks, or num_surfs > 0).")
-          max_par = max(1, min(10, int((os.environ["MAX_C"] or "1").strip() or "1")))
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"matrix={json.dumps({'include': jobs})}\n")
-              fh.write(f"max_par={max_par}\n")
+              jobs = [{"job_idx": 1, "action_mode": "install"}]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={json.dumps({'include': jobs})}\n")
 
-      - name: "Getscreen installer - restore last good copy"
-        if: inputs.getscreen_email != ''
-        continue-on-error: true
-        uses: actions/cache@v4
-        with:
-          path: getscreen.msi
-          key: getscreen-msi-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: getscreen-msi-
-
-      - name: "Getscreen installer - download once for all devices"
-        if: inputs.getscreen_email != ''
-        continue-on-error: true
-        shell: bash
-        run: |
-          if curl -fsSL --retry 5 --retry-all-errors --connect-timeout 15 --max-time 120 -o gs.tmp https://getscreen.me/download/getscreen.msi              && [ "$(stat -c %s gs.tmp)" -gt 1048576 ] && [ "$(head -c 4 gs.tmp | od -An -tx1 | tr -d ' \n')" = "d0cf11e0" ]; then
-            mv gs.tmp getscreen.msi
-          else
-            echo "::warning::Fresh Getscreen download failed; using the last good copy if there is one"
-          fi
-
-      - name: "Getscreen installer - share with devices"
-        if: inputs.getscreen_email != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: getscreen-msi
-          path: getscreen.msi
-          overwrite: true
-          if-no-files-found: ignore
-
-  run-playwright:
+  run-hybrid:
     needs: prepare
     runs-on: ${{ inputs.os_version }}
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(needs.prepare.outputs.max_par) }}
+      max-parallel: ${{ fromJSON(inputs.max_concurrency || '1') }}
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
-    timeout-minutes: 25
     steps:
-      - name: "Pull Playwright runner from Cloudflare R2 (zero-trust)"
-        shell: pwsh
-        env:
-          PROXY_TICKET: ${{ inputs.apify_proxy_ticket }}
-        run: |
-          if (-not $env:PROXY_TICKET) {
-            throw "No apify_proxy_ticket provided. Launch this workflow from the zero-trust dashboard so it can pull the live R2 bundle and proxy credentials securely."
-          }
-          $body = @{ ticket = $env:PROXY_TICKET } | ConvertTo-Json -Compress
-          $resp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/pw-win-bundle" -ContentType "application/json" -Body $body -TimeoutSec 30
-          if (-not $resp.ok -or -not $resp.files) {
-            throw "Failed to fetch runner bundle from zero-trust: $($resp.error)"
-          }
-          $root = Join-Path $env:GITHUB_WORKSPACE "playwright-runner"
-          foreach ($f in $resp.files) {
-            $dest = Join-Path $root $f.name
-            $dir = Split-Path -Parent $dest
-            if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-            [System.IO.File]::WriteAllText($dest, [string]$f.content, [System.Text.UTF8Encoding]::new($false))
-          }
-          Write-Host "[R2] Pulled $($resp.fileCount) files (bundle v$($resp.bundleVersion)) into $root" -ForegroundColor Green
-
-      - name: "Get shared Getscreen installer"
-        if: inputs.getscreen_email != ''
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: getscreen-msi
-
-      - name: "Install and Start Getscreen.me (Windows)"
+      - name: Install Getscreen.me remote access
         if: inputs.getscreen_email != ''
         shell: pwsh
-        timeout-minutes: 8
-        continue-on-error: true
         env:
           GETSCREEN_EMAIL: ${{ inputs.getscreen_email }}
-          DEVICE_NAME: "PW-WIN-${{ matrix.job_idx }}-${{ matrix.action_mode }}"
+          DEVICE_NAME: "pw-win-${{ matrix.job_idx }}-${{ matrix.action_mode }}-${{ inputs.os_version }}"
         run: |
-          Write-Host "========== REMOTE ACCESS AGENT ==========" -ForegroundColor Cyan
-          function Test-Msi {
-            if (-not (Test-Path "getscreen.msi")) { return $false }
-            if ((Get-Item "getscreen.msi").Length -le 1MB) { return $false }
-            $head = [byte[]](Get-Content "getscreen.msi" -AsByteStream -TotalCount 4)
-            return (($head -join ',') -eq '208,207,17,224')
-          }
-          $ok = Test-Msi
-          if ($ok) { Write-Host "[Getscreen] Using the installer shared by this run." -ForegroundColor Green }
-          for ($i = 1; -not $ok -and $i -le 6; $i++) {
-            Write-Host "[Getscreen] Direct download, attempt $i/6..."
-            curl.exe -fSL --connect-timeout 15 --max-time 90 -o getscreen.msi "https://getscreen.me/download/getscreen.msi"
-            $code = $LASTEXITCODE
-            $ok = ($code -eq 0) -and (Test-Msi)
-            if (-not $ok) {
-              Write-Host "[Getscreen] Attempt $i failed (curl exit $code)." -ForegroundColor Yellow
-              Remove-Item "getscreen.msi" -Force -ErrorAction SilentlyContinue
-              if ($i -lt 6) { Start-Sleep -Seconds ([Math]::Min(60, 5 * [Math]::Pow(2, $i - 1)) + (Get-Random -Maximum 10)) }
-            }
-          }
-          if (-not $ok) {
-            Write-Host "::warning title=Getscreen unavailable::Installer could not be downloaded; this device runs without remote access."
+          $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
+          try {
+            Invoke-WebRequest -Uri "https://getscreen.me/download/getscreen.msi" -OutFile $msi -TimeoutSec 60
+          } catch {
+            Write-Host "::warning::Getscreen download failed: $($_.Exception.Message)"
             exit 0
           }
-          $InstallArgs = "/i getscreen.msi /qn REGISTER=`"$env:GETSCREEN_EMAIL`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
+          if (-not (Test-Path $msi) -or (Get-Item $msi).Length -lt 1MB) {
+            Write-Host "::warning::Getscreen MSI invalid/too small; continuing without remote access."
+            exit 0
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($msi)[0..3]
+          if (($bytes | ForEach-Object { $_.ToString("x2") }) -join "" -ne "d0cf11e0") {
+            Write-Host "::warning::Getscreen download did not have MSI header; continuing without remote access."
+            exit 0
+          }
+          $InstallArgs = "/i `"$msi`" /qn REGISTER=`"$env:GETSCREEN_EMAIL`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
           for ($i = 1; $i -le 3; $i++) {
             $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $InstallArgs
             if ($proc.ExitCode -in 0, 3010) {
-              Write-Host "[Getscreen] Agent configured and running in background as $env:DEVICE_NAME." -ForegroundColor Green
+              Write-Host "[Getscreen] Agent running as $env:DEVICE_NAME." -ForegroundColor Green
               exit 0
             }
             Write-Host "[Getscreen] Installer exit code $($proc.ExitCode), attempt $i/3." -ForegroundColor Yellow
             Start-Sleep -Seconds (15 * $i)
           }
-          Write-Host "::warning title=Getscreen install failed::This device runs without remote access."
+          Write-Host "::warning::Getscreen install failed; continuing without remote access."
           exit 0
 
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Install Playwright & browser
-        working-directory: playwright-runner
-        shell: pwsh
-        env:
-          BROWSER_TYPE: ${{ inputs.browser_type }}
-          OS_VER: ${{ inputs.os_version }}
-        run: |
-          npm install --no-audit --no-fund
-          if ($env:BROWSER_TYPE -eq "firefox") {
-            npx playwright install firefox
-          } elseif ($env:BROWSER_TYPE -eq "webkit") {
-            npx playwright install webkit
-          } elseif ($env:BROWSER_TYPE -eq "msedge" -or $env:BROWSER_TYPE -eq "chrome") {
-            Write-Host "Using system $env:BROWSER_TYPE channel on $env:OS_VER"
-          } else {
-            npx playwright install chromium
-          }
-
-      - name: "Fetch Apify Proxy credentials from zero-trust"
-        if: inputs.proxy_mode == 'apify' && inputs.apify_proxy_ticket != ''
+      - name: "Run zt-playwright Actor on Apify Cloud (internal Apify Proxy)"
+        id: apify-actor
         shell: pwsh
         env:
           PROXY_TICKET: ${{ inputs.apify_proxy_ticket }}
-        run: |
-          try {
-            $body = @{ ticket = $env:PROXY_TICKET } | ConvertTo-Json -Compress
-            $resp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-proxy-creds" -ContentType "application/json" -Body $body -TimeoutSec 20
-            if ($resp.ok -and $resp.proxyPassword) {
-              Write-Host "::add-mask::$($resp.proxyPassword)"
-              "APIFY_PROXY_PASSWORD=$($resp.proxyPassword)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-              $pwPrefix = if ($resp.proxyPassword.StartsWith("apify_proxy_")) { "apify_proxy_" } elseif ($resp.proxyPassword.StartsWith("apify_api_")) { "apify_api_ (WRONG TYPE!)" } else { "custom/other" }
-              Write-Host "[Proxy] Loaded Apify Proxy credentials from slot $($resp.slot) (len=$($resp.proxyPassword.Length), type=$pwPrefix)." -ForegroundColor Green
-            } else {
-              Write-Host "::warning::zero-trust proxy ticket returned no password: $($resp.error)"
-            }
-          } catch {
-            Write-Host "::warning::Failed to redeem zero-trust proxy ticket: $($_.Exception.Message)"
-          }
-
-      - name: "Preflight Apify Proxy probe (diagnose & pick working pool)"
-        id: proxy-probe
-        if: inputs.proxy_mode == 'apify'
-        shell: pwsh
-        env:
-          APIFY_PROXY_PASSWORD: ${{ env.APIFY_PROXY_PASSWORD || secrets.APIFY_PROXY_PASSWORD }}
-          APIFY_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
-          PROXY_COUNTRY: ${{ inputs.proxy_country }}
-          MANUAL_SOFTWARE_URL: ${{ inputs.manual_software_url }}
-        run: |
-          if (-not $env:APIFY_PROXY_PASSWORD) {
-            Write-Host "::warning::No APIFY_PROXY_PASSWORD available; Playwright will fall back to direct connection."
-            "groups=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            "country=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            exit 0
-          }
-          $probeFile = Join-Path $env:RUNNER_TEMP "apify_proxy_probe.mjs"
-          @'
-          import fs from 'node:fs';
-          import net from 'node:net';
-
-          const password = String(process.env.APIFY_PROXY_PASSWORD || '').trim();
-          const rawGroups = String(process.env.APIFY_PROXY_GROUPS || '')
-            .split(',')
-            .map((g) => g.trim().toUpperCase())
-            .filter((g) => g && !['AUTO', 'DEFAULT', 'NONE', 'ALL'].includes(g));
-          const rawCountry = String(process.env.PROXY_COUNTRY || '').trim().toUpperCase();
-          const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : '';
-
-          let targetHost = 'golinkz.pages.dev';
-          let targetPort = 443;
-          const manualUrl = String(process.env.MANUAL_SOFTWARE_URL || '').trim();
-          if (manualUrl) {
-            try {
-              const u = new URL(manualUrl);
-              targetHost = u.hostname;
-              targetPort = Number(u.port) || (u.protocol === 'http:' ? 80 : 443);
-            } catch {}
-          }
-
-          const candidates = [];
-          const seen = new Set();
-          const addCand = (groups, ctry, label) => {
-            const key = `${groups.join('+')}|${ctry}`;
-            if (seen.has(key)) return;
-            seen.add(key);
-            candidates.push({ groups, ctry, label });
-          };
-          addCand(rawGroups, country, 'requested');
-          if (country) addCand(rawGroups, '', 'groups_auto_country');
-          if (rawGroups.length && country) addCand([], country, 'default_pool_country');
-          if (rawGroups.length || country) addCand([], '', 'default_pool_auto');
-
-          function probeConnect(username, host, port, timeoutMs = 8000) {
-            return new Promise((resolve) => {
-              const auth = Buffer.from(`${username}:${password}`).toString('base64');
-              const sock = net.connect({ host: 'proxy.apify.com', port: 8000 });
-              let buf = '';
-              let done = false;
-              const finish = (res) => {
-                if (done) return;
-                done = true;
-                try { sock.destroy(); } catch {}
-                resolve(res);
-              };
-              sock.setTimeout(timeoutMs, () => finish({ ok: false, status: 0, line: 'TIMEOUT', headerErr: '', body: '' }));
-              sock.on('error', (err) => finish({ ok: false, status: 0, line: err.message, headerErr: '', body: '' }));
-              sock.on('connect', () => {
-                sock.write(
-                  `CONNECT ${host}:${port} HTTP/1.1\r\n` +
-                  `Host: ${host}:${port}\r\n` +
-                  `Proxy-Authorization: Basic ${auth}\r\n` +
-                  `Proxy-Connection: close\r\n\r\n`
-                );
-              });
-              sock.on('data', (chunk) => {
-                buf += chunk.toString('utf8');
-                if (buf.includes('\r\n\r\n') || buf.length > 4096) {
-                  const [head, body = ''] = buf.split('\r\n\r\n');
-                  const lines = head.split('\r\n');
-                  const statusLine = lines[0] || '';
-                  const m = statusLine.match(/HTTP\/\d\.\d\s+(\d+)/);
-                  const status = m ? Number(m[1]) : 0;
-                  const errHdr = lines.find((l) => /^x-apify-proxy-error:/i.test(l)) || lines.find((l) => /^proxy-authenticate:/i.test(l)) || '';
-                  finish({
-                    ok: status === 200,
-                    status,
-                    line: statusLine,
-                    headerErr: errHdr.trim(),
-                    body: body.replace(/\s+/g, ' ').trim().slice(0, 180),
-                  });
-                }
-              });
-            });
-          }
-
-          function buildUser(groups, ctry) {
-            const parts = [];
-            if (groups.length) parts.push(`groups-${groups.join('+')}`);
-            if (ctry) parts.push(`country-${ctry}`);
-            parts.push(`session-zt_probe_${Date.now()}_${Math.floor(Math.random() * 9999)}`);
-            return parts.join(',');
-          }
-
-          let winner = null;
-          let lastFail = null;
-          for (const c of candidates) {
-            const user = buildUser(c.groups, c.ctry);
-            const r = await probeConnect(user, targetHost, targetPort);
-            if (r.ok) {
-              console.log(`[ProxyProbe] PASS (${c.label}) -> ${user} | ${targetHost}:${targetPort} | ${r.line}`);
-              winner = c;
-              break;
-            }
-            console.log(`[ProxyProbe] FAIL (${c.label}) -> ${user} | ${targetHost}:${targetPort} | ${r.line}${r.headerErr ? ` | ${r.headerErr}` : ''}${r.body ? ` | ${r.body}` : ''}`);
-            lastFail = r;
-          }
-
-          if (winner) {
-            const outFile = process.env.GITHUB_OUTPUT;
-            if (outFile) {
-              fs.appendFileSync(outFile, `groups=${winner.groups.join(',')}\n`);
-              fs.appendFileSync(outFile, `country=${winner.ctry}\n`);
-            }
-            console.log(`[ProxyProbe] Using groups='${winner.groups.join(',') || 'AUTO'}', country='${winner.ctry || 'AUTO'}'`);
-            process.exit(0);
-          }
-
-          // Extra check: if targetHost failed, check if Apify Proxy works at all via api.ipify.org
-          const ipUser = buildUser([], '');
-          const ipCheck = await probeConnect(ipUser, 'api.ipify.org', 443);
-          console.log(`[ProxyProbe] Check api.ipify.org:443 -> ${ipCheck.line}${ipCheck.headerErr ? ` | ${ipCheck.headerErr}` : ''}${ipCheck.body ? ` | ${ipCheck.body}` : ''}`);
-          if (ipCheck.ok) {
-            console.log(`::error::Apify Proxy works for api.ipify.org but rejected ${targetHost}:${targetPort} (${lastFail?.line || 'unknown'}). Target host may be blocked by Apify Proxy.`);
-          } else if (ipCheck.status === 407) {
-            console.log('::error::Apify Proxy returned HTTP 407 (invalid/expired proxy password for this Apify account slot).');
-          } else if (ipCheck.status === 403) {
-            console.log(`::error::Apify Proxy returned HTTP 403 (${ipCheck.headerErr || ipCheck.body || 'plan/quota/group forbidden'}).`);
-          } else {
-            console.log(`::error::Apify Proxy CONNECT failed on all pools: ${ipCheck.line}`);
-          }
-          process.exit(1);
-          '@ | Set-Content -Path $probeFile -Encoding utf8
-          node $probeFile
-
-      - name: Run Playwright automation (${{ matrix.action_mode }})
-        working-directory: playwright-runner
-        shell: pwsh
-        env:
-          JOB_IDX: ${{ matrix.job_idx }}
           ACTION_MODE: ${{ matrix.action_mode }}
+          JOB_IDX: ${{ matrix.job_idx }}
           SOFTWARE_CHOICE: ${{ inputs.software_choice }}
           MANUAL_SOFTWARE_URL: ${{ inputs.manual_software_url }}
           POST_BEHAVIOR: ${{ inputs.post_behavior }}
@@ -472,16 +216,167 @@ jobs:
           BROWSER_TYPE: ${{ inputs.browser_type }}
           HEADLESS: ${{ inputs.headless }}
           PROXY_MODE: ${{ inputs.proxy_mode }}
-          APIFY_PROXY_GROUPS: ${{ steps.proxy-probe.outputs.groups }}
-          PROXY_COUNTRY: ${{ steps.proxy-probe.outputs.country }}
-          APIFY_PROXY_PASSWORD: ${{ env.APIFY_PROXY_PASSWORD || secrets.APIFY_PROXY_PASSWORD }}
-          CUSTOM_PROXIES: ${{ secrets.CUSTOM_PROXIES }}
+          APIFY_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
+          PROXY_COUNTRY: ${{ inputs.proxy_country }}
           REF_URL: ${{ inputs.ref_url }}
           REF_UA: ${{ inputs.ref_ua }}
           REF_META: ${{ inputs.ref_meta }}
           ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:ARTIFACTS_DIR | Out-Null
+          if (-not $env:PROXY_TICKET) {
+            throw "No apify_proxy_ticket provided. Launch this workflow from the zero-trust dashboard."
+          }
+
+          $useApify = ($env:PROXY_MODE -eq "apify")
+          $groups = @()
+          if ($env:APIFY_PROXY_GROUPS) {
+            $groups = $env:APIFY_PROXY_GROUPS.Split(",") | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ -and $_ -notin @("AUTO","DEFAULT","NONE","ALL") }
+          }
+          $cc = ($env:PROXY_COUNTRY ?? "").Trim().ToUpper()
+          $proxyCfg = @{ useApifyProxy = $useApify }
+          if ($useApify -and $groups.Count -gt 0) { $proxyCfg.apifyProxyGroups = $groups }
+          if ($useApify -and $cc -match "^[A-Z]{2}$") { $proxyCfg.apifyProxyCountry = $cc }
+
+          $behav = switch ($env:POST_BEHAVIOR) {
+            "surf" { "Surf" }
+            "scroll" { "Scroll" }
+            default { "None" }
+          }
+          $isInstall = ($env:ACTION_MODE -eq "install")
+          $isClick = ($env:ACTION_MODE -eq "click")
+          $isSurf = ($env:ACTION_MODE -eq "surf")
+          $hasManual = [bool]($env:MANUAL_SOFTWARE_URL -and $env:MANUAL_SOFTWARE_URL.Trim())
+
+          $actorInput = @{
+            numInstalls = if ($isInstall) { 1 } else { 0 }
+            numClicks = if ($isClick) { 1 } else { 0 }
+            numSurfs = if ($isSurf) { 1 } else { 0 }
+            maxConcurrency = 1
+            behaviour = $behav
+            softwareChoice = $env:SOFTWARE_CHOICE
+            runManualLink = $hasManual
+            manualSoftwareUrl = ($env:MANUAL_SOFTWARE_URL ?? "").Trim()
+            proxyConfiguration = $proxyCfg
+            browserType = $env:BROWSER_TYPE
+            headless = ($env:HEADLESS -eq "true")
+            debugMode = $true
+            saveStepScreenshots = $true
+            recordTrace = "on-failure"
+            installTimeoutSec = [Math]::Max(30, [Math]::Min(450, [int]($env:INSTALL_TIMEOUT_SEC)))
+            refUrl = $env:REF_URL
+            refUa = $env:REF_UA
+            refMeta = $env:REF_META
+          }
+
+          $startBody = @{
+            ticket = $env:PROXY_TICKET
+            op = "start"
+            input = $actorInput
+          } | ConvertTo-Json -Depth 10 -Compress
+
+          Write-Host "[Hybrid] Starting zt-playwright Actor via zero-trust (internal Apify Proxy: useApifyProxy=$useApify, groups=$($groups -join '+'), country=$cc)..." -ForegroundColor Cyan
+          $startResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $startBody -TimeoutSec 30
+          if (-not $startResp.ok) {
+            throw "Failed to start Apify Actor: $($startResp.error)"
+          }
+          Write-Host "[Hybrid] Started Actor '$($startResp.actorName)' (slot=$($startResp.slot), runId=$($startResp.runId))" -ForegroundColor Green
+
+          $runId = $startResp.runId
+          $dsId = $startResp.datasetId
+          $deadline = (Get-Date).AddMinutes(10)
+          $finalStatus = $null
+          $lastResp = $null
+
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 8
+            $pollBody = @{ ticket = $env:PROXY_TICKET; op = "status"; runId = $runId; datasetId = $dsId } | ConvertTo-Json -Compress
+            $lastResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $pollBody -TimeoutSec 30
+            if (-not $lastResp.ok) {
+              Write-Host "[Hybrid] Poll warning: $($lastResp.error)" -ForegroundColor Yellow
+              continue
+            }
+            $st = $lastResp.status
+            Write-Host "[Hybrid] Run $runId status: $st"
+            if ($st -in @("SUCCEEDED","FAILED","ABORTED","TIMED-OUT")) {
+              $finalStatus = $st
+              break
+            }
+          }
+
+          if (-not $finalStatus) {
+            throw "Timed out waiting for Apify Actor run $runId"
+          }
+
+          $item = if ($lastResp.items -and $lastResp.items.Count -gt 0) { $lastResp.items[0] } else { $null }
+          $summary = [ordered]@{
+            jobIdx = [int]$env:JOB_IDX
+            actionMode = $env:ACTION_MODE
+            actorName = $startResp.actorName
+            actorSlot = $startResp.slot
+            apifyRunId = $runId
+            apifyStatus = $finalStatus
+            finalUrl = if ($item) { $item.finalUrl } else { "" }
+            proxyIp = if ($item) { $item.proxyIp } else { $null }
+            proxyCountry = if ($item) { $item.proxyCountry } else { $null }
+            download = [ordered]@{
+              triggered = if ($item) { [bool]$item.downloadTriggered } else { $false }
+              matched = if ($item) { [bool]$item.downloadMatchedFilter } else { $false }
+              filename = if ($item) { $item.downloadFilename } else { $null }
+              url = if ($item) { $item.downloadUrl } else { $null }
+              savedPath = $null
+              sizeBytes = 0
+              sha256 = $null
+            }
+            screenshotKeys = if ($item) { $item.screenshotKeys } else { @() }
+            traceKey = if ($item) { $item.traceKey } else { $null }
+            error = if ($item) { $item.error } else { $lastResp.statusMessage }
+          }
+
+          $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
+          $summary | ConvertTo-Json -Depth 10 | Set-Content -Path $metaPath -Encoding utf8
+          $summary | ConvertTo-Json -Depth 10 | Write-Host
+
+          if ($finalStatus -ne "SUCCEEDED") {
+            Write-Host "::warning::Apify Actor finished with status $finalStatus"
+          }
+          if ($isInstall -and (-not $summary.download.url)) {
+            throw "Apify Actor finished ($finalStatus) without capturing a downloadUrl. Error: $($summary.error)"
+          }
+
+      - name: "Download resolved installer onto Windows runner"
+        if: matrix.action_mode == 'install'
+        shell: pwsh
+        env:
+          ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
           DOWNLOAD_DIR: "${{ runner.temp }}/zt-downloads-${{ matrix.job_idx }}"
-        run: node src/winMain.js
+          REF_UA: ${{ inputs.ref_ua }}
+        run: |
+          $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
+          $meta = Get-Content $metaPath -Raw | ConvertFrom-Json
+          $dlUrl = $meta.download.url
+          $dlName = if ($meta.download.filename) { $meta.download.filename } else { "installer.exe" }
+          if (-not $dlUrl) {
+            throw "No download URL found in downloaded_installer.json"
+          }
+          New-Item -ItemType Directory -Force -Path $env:DOWNLOAD_DIR | Out-Null
+          $dest = Join-Path $env:DOWNLOAD_DIR $dlName
+          $ua = if ($env:REF_UA) { $env:REF_UA } else { "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0" }
+          Write-Host "[WinDL] Downloading $dlUrl -> $dest" -ForegroundColor Cyan
+          & curl.exe -fsSL -L --max-redirs 10 -A $ua -o $dest $dlUrl
+          if (-not (Test-Path $dest) -or (Get-Item $dest).Length -lt 1024) {
+            throw "Downloaded file missing or too small: $dest"
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($dest)
+          $size = $bytes.Length
+          $hash = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLower()
+          $isMz = ($size -ge 2 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A)
+          Write-Host "[WinDL] Saved $dest ($size bytes | sha256=$($hash.Substring(0,16))... | PE/MZ=$isMz)" -ForegroundColor Green
+
+          $meta.download.savedPath = $dest
+          $meta.download.sizeBytes = $size
+          $meta.download.sha256 = $hash
+          $meta | ConvertTo-Json -Depth 10 | Set-Content -Path $metaPath -Encoding utf8
 
       - name: Native Windows Post-Install Step
         if: matrix.action_mode == 'install'
@@ -516,7 +411,6 @@ jobs:
             Write-Host "Installer still running after ${waitSec}s (PID=$($proc.Id)) — leaving clean summary."
           }
 
-          # Capture final desktop screenshot for post-install verification
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
@@ -527,7 +421,7 @@ jobs:
           $g.Dispose(); $bmp.Dispose()
           Write-Host "Saved $shotPath"
 
-      - name: Upload screenshots, trace & metadata
+      - name: Upload metadata & desktop screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -123,22 +123,22 @@ on:
           - "4 Consecutive Failures"
           - "5 Consecutive Failures"
       install_timeout_sec:
-        description: "Max seconds to wait for download start inside Kernel.sh session"
+        description: "Download start timeout (sec)"
         type: string
         default: "120"
       post_install_wait_sec:
-        description: "Seconds to let native Windows installer run after launch"
+        description: "Post-install wait (sec)"
         type: string
         default: "90"
       download_mode:
-        description: "Installer download mode (runner=Windows downloads URL; kernel_stream=Kernel browser downloads installer inside session)"
+        description: "Download mode"
         type: choice
         default: "runner"
         options:
           - runner
           - kernel_stream
       proxy_mode:
-        description: "Kernel.sh proxy mode (auto=Free/Paid managed stealth; residential/isp/mobile=Paid; custom=Start-Up+ BYO; none=direct)"
+        description: "Proxy mode (managed by dashboard Proxy configuration)"
         type: choice
         default: "auto"
         options:
@@ -149,15 +149,15 @@ on:
           - custom
           - none
       kernel_account:
-        description: "Connected Kernel.sh account slot in zero-trust (e.g. KERNEL_API_KEY, KERNEL_API_KEY2, ...)"
+        description: "Kernel Account (managed by dashboard Proxy configuration)"
         type: string
         default: "KERNEL_API_KEY"
       custom_proxy_url:
-        description: "BYO proxy URL (http://user:pass@host:port) when proxy_mode=custom (Start-Up+ plan)"
+        description: "Custom proxy URL (managed by dashboard Proxy configuration)"
         type: string
         default: ""
       proxy_country:
-        description: "2-letter proxy country code (e.g. FR, US, DE; blank=auto)"
+        description: "Proxy country (managed by dashboard Proxy configuration)"
         type: string
         default: "FR"
       apply_masking:

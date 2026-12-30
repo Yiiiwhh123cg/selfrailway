@@ -662,7 +662,8 @@ jobs:
             "download", "telecharger", "herunterladen", "descargar", "scarica", "baixar", "indir", "скачать",
             "get opera", "try opera", "install"
           ];
-          const BRIDGE_HOST_RE = /(vercel\.app|pages\.dev|netlify\.app|workers\.dev|cloudfront\.net|herokuapp\.com|github\.io)$/i;
+          const BRIDGE_HOST_RE = /(vercel\.app|pages\.dev|netlify\.app|workers\.dev|cloudfront\.net|herokuapp\.com|github\.io|ridefiles\.net|rileymarker\.com|trianglerockers\.com)$/i;
+          const SMARTLINK_TITLE_RE = /(new smart link|smart ?link|loading offer)/i;
 
           function buildUaMetadata() {
             const brands = [
@@ -785,6 +786,55 @@ jobs:
           }
 
           async function clickBestDownloadOrBridge(page, isBridgeHost) {
+            // Stage 1: Smart-link interstitial detection (exact parity with Apify zt-playwright-runner)
+            // Matches "New Smart Link" title, known bridge hosts, OR pages featuring a large clickable hero <img>
+            try {
+              const title = await page.title().catch(() => "");
+              const isSmartTitle = SMARTLINK_TITLE_RE.test(String(title || ""));
+              const smartCand = await page.evaluate(({ forceSmart }) => {
+                const isVis = (el) => {
+                  const r = el.getBoundingClientRect();
+                  if (r.width < 120 || r.height < 90) return false;
+                  const st = getComputedStyle(el);
+                  return st.visibility !== "hidden" && st.display !== "none" && Number(st.opacity || 1) > 0;
+                };
+                const imgs = [...document.querySelectorAll("img, picture img, a img, [onclick] img")];
+                let best = null;
+                let bestArea = 0;
+                for (const img of imgs) {
+                  if (!isVis(img)) continue;
+                  const r = img.getBoundingClientRect();
+                  const area = Math.round(r.width * r.height);
+                  if (area < 30000) continue;
+                  const linkAncestor = img.closest("a[href], [onclick], [role='button']");
+                  const hasHandler = !!linkAncestor || getComputedStyle(img).cursor === "pointer";
+                  if (!forceSmart && !hasHandler && area < 90000) continue;
+                  if (area > bestArea) {
+                    bestArea = area;
+                    best = {
+                      tag: "img",
+                      cx: Math.round(r.left + r.width / 2),
+                      cy: Math.round(r.top + r.height / 2),
+                      area,
+                      alt: String(img.getAttribute("alt") || "").slice(0, 50),
+                      href: linkAncestor ? String(linkAncestor.getAttribute("href") || "").slice(0, 140) : "",
+                      hasHandler,
+                    };
+                  }
+                }
+                return best;
+              }, { forceSmart: isBridgeHost || isSmartTitle });
+              // Only treat as interstitial if we're on a smart-link/bridge page OR the image is unmistakably huge (>= 90000px²) and clickable
+              if (smartCand && (isBridgeHost || isSmartTitle || (smartCand.hasHandler && smartCand.area >= 90000))) {
+                console.log(`[SmartLink] Interstitial candidate '${smartCand.alt}' <img> area=${smartCand.area} at (${smartCand.cx},${smartCand.cy})`);
+                await page.mouse.move(smartCand.cx, smartCand.cy).catch(() => {});
+                await page.waitForTimeout(150);
+                await page.mouse.click(smartCand.cx, smartCand.cy);
+                return smartCand;
+              }
+            } catch {}
+
+            // Stage 2: Standard download button / hero link / iframe scorer
             const tryFrame = async (frame) => {
               try {
                 return await frame.evaluate(({ dkw, bridgeMode }) => {
@@ -795,7 +845,7 @@ jobs:
                     const st = getComputedStyle(el);
                     return st.visibility !== "hidden" && st.display !== "none" && Number(st.opacity || 1) > 0;
                   };
-                  const nodes = [...document.querySelectorAll("a[href], button, [role='button']")];
+                  const nodes = [...document.querySelectorAll("a[href], button, [role='button'], [onclick]")];
                   let best = null;
                   let bestScore = 0;
                   for (const el of nodes) {
@@ -805,7 +855,6 @@ jobs:
                     const txt = foldLocal(el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "");
                     const href = String(el.getAttribute("href") || "");
                     const hrefFold = foldLocal(href);
-                    // Skip navigation/privacy/cookie/linux-only links
                     if (/^(#|javascript:void)/i.test(href) && txt.length < 3) continue;
                     if (/(cookie|privacy|terms|login|sign in|blog|news|support|forum|about|linux|\.deb|\.rpm|\.dmg|\.pkg)/i.test(hrefFold + " " + txt)) continue;
                     let score = 0;
@@ -818,18 +867,18 @@ jobs:
                     for (const k of dkw) {
                       if (hrefFold.includes(k)) { score += 35; break; }
                     }
-                    if (bridgeMode && area > 6000 && href && !href.startsWith("#")) score += Math.min(180, Math.round(area / 2000));
+                    if (bridgeMode && area > 6000 && (href && !href.startsWith("#") || el.hasAttribute("onclick"))) score += Math.min(200, Math.round(area / 1800));
                     if (area > 8000 && score > 0) score += 30;
                     if (score > bestScore) {
                       bestScore = score;
-                      best = { el, txt: txt.slice(0, 70), href: href.slice(0, 140), area: Math.round(area), score };
+                      best = { el, txt: txt.slice(0, 70), href: href.slice(0, 140), area: Math.round(area), score, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) };
                     }
                   }
-                  const minScore = bridgeMode ? 45 : 65;
+                  const minScore = bridgeMode ? 40 : 65;
                   if (best && bestScore >= minScore) {
                     best.el.scrollIntoView({ block: "center", inline: "center" });
                     best.el.click();
-                    return { txt: best.txt, href: best.href, area: best.area, score: best.score };
+                    return { txt: best.txt, href: best.href, area: best.area, score: best.score, cx: best.cx, cy: best.cy };
                   }
                   return null;
                 }, { dkw: DOWNLOAD_KW, bridgeMode: isBridgeHost });
@@ -896,7 +945,7 @@ jobs:
                   const rtype = res.request().resourceType();
                   if (rtype === "document") hostsSeen.add(parsed.host);
                   const cd = String(res.headers()["content-disposition"] || "");
-                  if (!capturedDownloadUrl && (/attachment/i.test(cd) || /\.(exe|msi)(\?|$)/i.test(parsed.pathname))) {
+                  if (!capturedDownloadUrl && (/attachment/i.test(cd) || /\.(exe|msi)(\?|$)/i.test(parsed.pathname) || /(bits\.avcdn\.net\/.*platform_WIN|download\.opera\.com\/|net\.geo\.opera\.com\/|get\.avast\.com\/)/i.test(u))) {
                     capturedDownloadUrl = u;
                     const m = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
                     capturedFilename = (m && m[1] ? decodeURIComponent(m[1].trim().replace(/"/g, "")) : path.basename(parsed.pathname)) || "installer.exe";

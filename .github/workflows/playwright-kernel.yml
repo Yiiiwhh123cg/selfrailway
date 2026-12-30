@@ -564,28 +564,9 @@ jobs:
           $slot = if ($env:KERNEL_ACCOUNT) { $env:KERNEL_ACCOUNT } elseif ($claimResp.slot) { [string]$claimResp.slot } else { "KERNEL_API_KEY" }
           Write-Host "[Kernel] Ticket claimed | slot=$slot | proxyMode=$($env:PROXY_MODE) | country=$($env:PROXY_COUNTRY)" -ForegroundColor Green
 
-          $startBody = @{
-            op             = "start"
-            ticket         = $ticket
-            slot           = $slot
-            proxyMode      = if ($env:PROXY_MODE) { $env:PROXY_MODE } else { "auto" }
-            proxyCountry   = if ($env:PROXY_COUNTRY) { $env:PROXY_COUNTRY } else { "" }
-            customProxyUrl = if ($env:CUSTOM_PROXY_URL) { $env:CUSTOM_PROXY_URL } else { "" }
-            headless       = $false
-            timeoutSeconds = 900
-          } | ConvertTo-Json -Compress
-          $startResp = Invoke-RestMethod -Method Post -Uri $apiUrl -Headers @{ "Content-Type" = "application/json" } -Body $startBody -TimeoutSec 90
-          if (-not $startResp.ok -or -not $startResp.sessionId -or -not $startResp.cdpUrl) {
-            throw "Kernel session start failed: $($startResp.error)"
-          }
-          $sessionId = [string]$startResp.sessionId
-          $cdpUrl = [string]$startResp.cdpUrl
-          $liveViewUrl = [string]$startResp.liveViewUrl
-          Write-Host "============================================================" -ForegroundColor Magenta
-          Write-Host "[Kernel] SESSION READY: $sessionId" -ForegroundColor Green
-          Write-Host "[Kernel] LIVE VIEW URL: $liveViewUrl" -ForegroundColor Yellow
-          Write-Host "[Kernel] Proxy mode: $($startResp.proxyMode) | Country: $($startResp.proxyCountry) | Fallback: $($startResp.proxyFallback)" -ForegroundColor Cyan
-          Write-Host "============================================================" -ForegroundColor Magenta
+          $requestedMode = if ($env:PROXY_MODE) { $env:PROXY_MODE.ToLower().Trim() } else { "auto" }
+          $requestedCountry = if ($env:PROXY_COUNTRY) { $env:PROXY_COUNTRY.ToUpper().Trim() } else { "" }
+          $maxGeoAttempts = if (($requestedCountry -match '^[A-Z]{2}$') -and (@("residential","isp","mobile") -contains $requestedMode)) { 3 } else { 1 }
 
           $nodeDir = Join-Path $env:RUNNER_TEMP "zt-kernel-node-$($env:JOB_IDX)"
           New-Item -ItemType Directory -Force -Path $nodeDir | Out-Null
@@ -1004,6 +985,26 @@ jobs:
             geo = await probeGeoViaNavigation(page);
             console.log(`[Geo] IP=${geo.ip} country=${geo.country} city=${geo.city} tz=${geo.timezoneIana}`);
 
+          const expectedCc = String(process.env.PROXY_COUNTRY || "").toUpperCase().trim();
+          const enforceCc = /^[A-Z]{2}$/.test(expectedCc) && ["residential", "isp", "mobile"].includes(String(process.env.EFFECTIVE_PROXY_MODE || process.env.PROXY_MODE || "").toLowerCase());
+          const probedCc = String(geo.country || "").toUpperCase().trim();
+          if (enforceCc && (!probedCc || probedCc !== expectedCc)) {
+            console.log(`[GeoGuard] MISMATCH expected=${expectedCc} got=${probedCc || "unknown"} (${geo.ip || "no-ip"}) — aborting before target navigation`);
+            fs.writeFileSync(resultPath, JSON.stringify({
+              ok: false,
+              geoMismatch: true,
+              expectedCountry: expectedCc,
+              probedCountry: probedCc || null,
+              geo,
+              hostsSeen: [],
+              finalUrl: "",
+              download: { downloadMode, url: null, filename: null, savedPath: null },
+              error: `Exit IP country mismatch: expected ${expectedCc}, got ${probedCc || "unknown"} (${geo.ip || "no-ip"})`,
+            }, null, 2), "utf8");
+            if (browser) await browser.close().catch(() => {});
+            process.exit(42);
+          }
+
             if (geo.country) {
               const cc = String(geo.country).toUpperCase();
               if (COUNTRY_ACCEPT_LANG[cc]) activeAcceptLang = COUNTRY_ACCEPT_LANG[cc];
@@ -1127,22 +1128,79 @@ jobs:
           Set-Content -Path $scriptPath -Value $nodeScript -Encoding utf8
 
           $resObj = $null
-          try {
-            $env:KERNEL_CDP_URL = $cdpUrl
-            $env:KERNEL_RESULT_PATH = $resultPath
-            node $scriptPath
-            if (Test-Path $resultPath) {
-              $resObj = Get-Content $resultPath -Raw | ConvertFrom-Json
+          $startResp = $null
+          $sessionId = ""
+          $liveViewUrl = ""
+          $geoAttemptUsed = 0
+          $effectiveMode = $requestedMode
+          $geoMatched = $false
+
+          for ($geoTry = 1; $geoTry -le $maxGeoAttempts; $geoTry++) {
+            $geoAttemptUsed = $geoTry
+            # If mobile exits in the wrong country twice in a row, fall back to residential for strict country match
+            if ($requestedMode -eq "mobile" -and $geoTry -eq 3) {
+              $effectiveMode = "residential"
+              Write-Host "[GeoGuard] Mobile exited outside $requestedCountry twice — switching attempt 3 to residential ($requestedCountry)" -ForegroundColor Yellow
+            } else {
+              $effectiveMode = $requestedMode
             }
-          } finally {
-            Write-Host "[Kernel] Stopping session $sessionId to prevent idle billing..." -ForegroundColor Cyan
+
+            $startBody = @{
+              op             = "start"
+              ticket         = $ticket
+              slot           = $slot
+              proxyMode      = $effectiveMode
+              proxyCountry   = $requestedCountry
+              customProxyUrl = if ($env:CUSTOM_PROXY_URL) { $env:CUSTOM_PROXY_URL } else { "" }
+              headless       = $false
+              timeoutSeconds = 900
+            } | ConvertTo-Json -Compress
+            $startResp = Invoke-RestMethod -Method Post -Uri $apiUrl -Headers @{ "Content-Type" = "application/json" } -Body $startBody -TimeoutSec 90
+            if (-not $startResp.ok -or -not $startResp.sessionId -or -not $startResp.cdpUrl) {
+              throw "Kernel session start failed: $($startResp.error)"
+            }
+            $sessionId = [string]$startResp.sessionId
+            $cdpUrl = [string]$startResp.cdpUrl
+            $liveViewUrl = [string]$startResp.liveViewUrl
+            Write-Host "============================================================" -ForegroundColor Magenta
+            Write-Host "[Kernel] SESSION READY (attempt $geoTry/$maxGeoAttempts): $sessionId" -ForegroundColor Green
+            Write-Host "[Kernel] LIVE VIEW URL: $liveViewUrl" -ForegroundColor Yellow
+            Write-Host "[Kernel] Proxy mode: $($startResp.proxyMode) | Country: $($startResp.proxyCountry) | Fallback: $($startResp.proxyFallback)" -ForegroundColor Cyan
+            Write-Host "============================================================" -ForegroundColor Magenta
+
+            $resObj = $null
+            if (Test-Path $resultPath) { Remove-Item $resultPath -Force -ErrorAction SilentlyContinue }
+            $exitCode = 0
             try {
-              $stopBody = @{ op = "stop"; ticket = $ticket; slot = $slot; sessionId = $sessionId } | ConvertTo-Json -Compress
-              $stopResp = Invoke-RestMethod -Method Post -Uri $apiUrl -Headers @{ "Content-Type" = "application/json" } -Body $stopBody -TimeoutSec 45
-              Write-Host "[Kernel] Session stopped | duration=$($stopResp.durationSec)s | estCost=`$$($stopResp.estimatedCostUsd)" -ForegroundColor Green
-            } catch {
-              Write-Host "::warning::Failed to stop Kernel session ${sessionId}: $_"
+              $env:KERNEL_CDP_URL = $cdpUrl
+              $env:KERNEL_RESULT_PATH = $resultPath
+              $env:EFFECTIVE_PROXY_MODE = $effectiveMode
+              node $scriptPath
+              $exitCode = $LASTEXITCODE
+              if (Test-Path $resultPath) {
+                $resObj = Get-Content $resultPath -Raw | ConvertFrom-Json
+              }
+            } finally {
+              Write-Host "[Kernel] Stopping session $sessionId to prevent idle billing..." -ForegroundColor Cyan
+              try {
+                $stopBody = @{ op = "stop"; ticket = $ticket; slot = $slot; sessionId = $sessionId } | ConvertTo-Json -Compress
+                $stopResp = Invoke-RestMethod -Method Post -Uri $apiUrl -Headers @{ "Content-Type" = "application/json" } -Body $stopBody -TimeoutSec 45
+                Write-Host "[Kernel] Session stopped | duration=$($stopResp.durationSec)s | estCost=`$$($stopResp.estimatedCostUsd)" -ForegroundColor Green
+              } catch {
+                Write-Host "::warning::Failed to stop Kernel session ${sessionId}: $_"
+              }
             }
+
+            if ($exitCode -eq 42 -or ($resObj -and $resObj.geoMismatch)) {
+              Write-Host "[GeoGuard] Attempt $geoTry/$maxGeoAttempts exited outside $requestedCountry (got $($resObj.probedCountry)). Retrying..." -ForegroundColor Yellow
+              continue
+            }
+            $geoMatched = $true
+            break
+          }
+
+          if (-not $geoMatched -and $maxGeoAttempts -gt 1) {
+            throw "GeoGuard failed: could not obtain exit IP in $requestedCountry after $maxGeoAttempts attempts. Last error: $($resObj.error)"
           }
 
           $finalUrlStr = if ($resObj -and $resObj.finalUrl) { [string]$resObj.finalUrl } else { "" }

@@ -638,7 +638,11 @@ jobs:
               $isConc = ($errMsg -match 'concurrent|limit of \d+ concurrent|too many requests|429') -or ($startResp.retryable -eq $true)
               if ($isConc -and (Get-Date) -lt $startDeadline) {
                 $remSec = [int][Math]::Ceiling(($startDeadline - (Get-Date)).TotalSeconds)
-                Write-Host "[Hybrid] Apify concurrent-run limit hit (attempt $attempt). Waiting 18s for a free slot (${remSec}s left)..." -ForegroundColor Yellow
+                if ($startResp.deploying -eq $true) {
+                  Write-Host "[Hybrid] Actor deploy/upgrade in progress (attempt $attempt): $errMsg — waiting 18s (${remSec}s left)..." -ForegroundColor Cyan
+                } else {
+                  Write-Host "[Hybrid] Apify concurrent-run limit hit (attempt $attempt). Waiting 18s for a free slot (${remSec}s left)..." -ForegroundColor Yellow
+                }
                 Start-Sleep -Seconds 18
                 continue
               }

@@ -943,7 +943,7 @@ jobs:
                   const u = res.url();
                   const parsed = new URL(u);
                   const rtype = res.request().resourceType();
-                  if (rtype === "document") hostsSeen.add(parsed.host);
+                  if (rtype === "document" && !/(ipinfo\.io|ipwho\.is|ip-api\.com)/i.test(parsed.host)) hostsSeen.add(parsed.host);
                   const cd = String(res.headers()["content-disposition"] || "");
                   if (!capturedDownloadUrl && (/attachment/i.test(cd) || /\.(exe|msi)(\?|$)/i.test(parsed.pathname) || /(bits\.avcdn\.net\/.*platform_WIN|download\.opera\.com\/|net\.geo\.opera\.com\/|get\.avast\.com\/)/i.test(u))) {
                     capturedDownloadUrl = u;
@@ -966,7 +966,10 @@ jobs:
                   capturedDownloadUrl = dl.url();
                   capturedFilename = dl.suggestedFilename() || "installer.exe";
                   console.log(`[Download] Captured: ${capturedFilename} -> ${capturedDownloadUrl}`);
-                  if (downloadMode === "kernel_stream") {
+                  if (actionMode !== "install") {
+                console.log(`[Download][ClickMode] Canceling download -> ${capturedFilename}`);
+                await dl.cancel().catch(() => {});
+              } else if (downloadMode === "kernel_stream") {
                     const dest = path.join(downloadDir, capturedFilename);
                     await dl.saveAs(dest);
                     savedPath = dest;
@@ -1060,7 +1063,39 @@ jobs:
                 await page.waitForTimeout(3000);
               }
             } else {
-              await page.waitForTimeout(4000);
+              // Click / Surf path: click smart-link interstitial image/CTA (matching Apify), follow redirects, cancel any download
+              const clickDeadline = Date.now() + 25000;
+              let smartClicks = 0;
+              while (Date.now() < clickDeadline && smartClicks < 2) {
+                if (page.isClosed()) {
+                  const alive = context.pages().filter((p) => !p.isClosed());
+                  if (alive.length) page = alive[alive.length - 1];
+                  else break;
+                }
+                const curUrl = page.url();
+                let curHost = "";
+                try { curHost = new URL(curUrl).host; } catch {}
+                const isBridge = BRIDGE_HOST_RE.test(curHost);
+                const title = await page.title().catch(() => "");
+                const isSmart = isBridge || SMARTLINK_TITLE_RE.test(String(title || ""));
+                if (!isSmart && smartClicks > 0) break;
+                await dismissCookiePopups(page);
+                const clicked = await clickBestDownloadOrBridge(page, isBridge || isSmart);
+                if (clicked) {
+                  smartClicks++;
+                  console.log(`[ClickPath] SmartLink click #${smartClicks} on ${curHost || "unknown"} -> ${JSON.stringify(clicked)}`);
+                  await page.waitForTimeout(5500);
+                  if (capturedDownloadUrl) {
+                    console.log(`[ClickPath] Redirect/download detected and canceled -> ${capturedDownloadUrl}`);
+                    break;
+                  }
+                } else {
+                  console.log(`[ClickPath] No interstitial candidate on ${curHost || "unknown"} — waiting briefly`);
+                  await page.waitForTimeout(2500);
+                  break;
+                }
+              }
+              await page.waitForTimeout(2500);
             }
 
             finalUrl = page.isClosed() ? finalUrl : page.url();

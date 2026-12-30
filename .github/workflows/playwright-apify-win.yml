@@ -130,16 +130,13 @@ on:
         description: "Seconds to let native Windows installer run after launch"
         type: string
         default: "90"
-      browser_type:
-        description: "Browser label (used for Actor / Windows download UA)"
+      download_mode:
+        description: "Installer download mode (runner=Windows downloads URL; actor_kv=Apify Actor downloads via proxy to KV Store)"
         type: choice
-        default: "msedge"
+        default: "runner"
         options:
-          - msedge
-          - chromium
-          - chrome
-          - firefox
-          - webkit
+          - runner
+          - actor_kv
       proxy_mode:
         description: "Proxy source (apify runs INSIDE Apify Actor so free plans work)"
         type: choice
@@ -152,10 +149,6 @@ on:
         description: "Connected Apify account slot in zero-trust (e.g. APIFY_TOKEN, APIFY_TOKEN2, ...)"
         type: string
         default: "APIFY_TOKEN"
-      apify_proxy_ticket:
-        description: "Auto-filled 30-min ticket by zero-trust"
-        type: string
-        default: ""
       apify_proxy_groups:
         description: "Apify Proxy groups (comma-separated, e.g. RESIDENTIAL or SHADER)"
         type: string
@@ -164,6 +157,10 @@ on:
         description: "2-letter proxy country code (e.g. FR, US, DE; blank=auto)"
         type: string
         default: "FR"
+      apply_masking:
+        description: "Fingerprint Masking (align locale, language, timezone & geolocation to proxy IP)"
+        type: boolean
+        default: true
       ref_url:
         description: "Referrer URL (managed by Referrers UI)"
         type: string
@@ -324,10 +321,11 @@ jobs:
           ORIG_MANUAL: ${{ inputs.manual_software_url }}
           ORIG_RUN_MANUAL: ${{ inputs.run_manual_link }}
           ORIG_BEHAVIOR: ${{ inputs.post_behavior }}
-          ORIG_BROWSER: ${{ inputs.browser_type }}
+          ORIG_BROWSER: "msedge"
           ORIG_PROXY_MODE: ${{ inputs.proxy_mode }}
           ORIG_PROXY_GROUPS: ${{ inputs.apify_proxy_groups }}
           ORIG_PROXY_COUNTRY: ${{ inputs.proxy_country }}
+          ORIG_MASKING: ${{ inputs.apply_masking }}
         run: |
           import os, re, json, time, hashlib, urllib.request
           from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
@@ -503,7 +501,11 @@ jobs:
         id: apify-actor
         shell: pwsh
         env:
-          PROXY_TICKET: ${{ inputs.apify_proxy_ticket }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          DOWNLOAD_MODE: ${{ inputs.download_mode }}
+          APPLY_MASKING: ${{ env.LIVE_MASK_SET == '1' && env.LIVE_MASK || inputs.apply_masking }}
           ACTION_MODE: ${{ env.LIVE_ACTION || matrix.action_mode }}
           JOB_IDX: ${{ matrix.job_idx }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -512,7 +514,7 @@ jobs:
           RUN_MANUAL_LINK: ${{ env.LIVE_RUN_MANUAL != '' && env.LIVE_RUN_MANUAL != '__SL_EMPTY__' && env.LIVE_RUN_MANUAL || inputs.run_manual_link }}
           POST_BEHAVIOR: ${{ env.LIVE_BEHAVIOR != '' && env.LIVE_BEHAVIOR != '__SL_EMPTY__' && env.LIVE_BEHAVIOR || inputs.post_behavior }}
           INSTALL_TIMEOUT_SEC: ${{ inputs.install_timeout_sec }}
-          BROWSER_TYPE: ${{ env.LIVE_BROWSER != '' && env.LIVE_BROWSER != '__SL_EMPTY__' && env.LIVE_BROWSER || inputs.browser_type }}
+          BROWSER_TYPE: ${{ env.LIVE_BROWSER != '' && env.LIVE_BROWSER != '__SL_EMPTY__' && env.LIVE_BROWSER || 'msedge' }}
           HEADLESS: "true"
           PROXY_MODE: ${{ env.LIVE_PROXY_MODE != '' && env.LIVE_PROXY_MODE != '__SL_EMPTY__' && env.LIVE_PROXY_MODE || inputs.proxy_mode }}
           APIFY_PROXY_GROUPS: ${{ env.LIVE_PROXY_GROUPS != '' && env.LIVE_PROXY_GROUPS != '__SL_EMPTY__' && env.LIVE_PROXY_GROUPS || inputs.apify_proxy_groups }}
@@ -523,8 +525,28 @@ jobs:
           ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
         run: |
           New-Item -ItemType Directory -Force -Path $env:ARTIFACTS_DIR | Out-Null
-          if (-not $env:PROXY_TICKET) {
-            throw "No apify_proxy_ticket provided. Launch this workflow from the zero-trust dashboard."
+          $ticket = ""
+          Write-Host "[Hybrid] Claiming Apify proxy ticket from zero-trust for run $($env:GH_RUN_ID)..." -ForegroundColor Cyan
+          $claimBody = @{
+            op = "claimTicket"
+            repo = $env:GH_REPO
+            runId = [string]$env:GH_RUN_ID
+          } | ConvertTo-Json -Compress
+          $claimHeaders = @{
+            Authorization = "Bearer $($env:GH_TOKEN)"
+          }
+          try {
+            $claimResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -Headers $claimHeaders -ContentType "application/json" -Body $claimBody -TimeoutSec 30
+            if ($claimResp -and $claimResp.ok -and $claimResp.ticket) {
+              $ticket = [string]$claimResp.ticket
+              Write-Host "[Hybrid] Ticket claimed for slot '$($claimResp.slot)'." -ForegroundColor Green
+            } else {
+              $cerr = if ($claimResp -and $claimResp.error) { [string]$claimResp.error } else { "Missing ticket in response" }
+              throw "Failed to claim Apify proxy ticket: $cerr"
+            }
+          } catch {
+            $cdetail = if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+            throw "Failed to claim Apify proxy ticket from zero-trust: $cdetail"
           }
 
           $useApify = ($env:PROXY_MODE -eq "apify")
@@ -588,18 +610,20 @@ jobs:
             saveStepScreenshots = $true
             recordTrace = "on_failure"
             installTimeoutSec = [Math]::Max(30, [Math]::Min(450, [int]($env:INSTALL_TIMEOUT_SEC)))
+            downloadMode = if ($env:DOWNLOAD_MODE -eq "actor_kv") { "actor_kv" } else { "runner" }
+            applyMasking = ($env:APPLY_MASKING -eq "true" -or $env:APPLY_MASKING -eq "1")
             refUrl = $env:REF_URL
             refUa = $env:REF_UA
             refMeta = $env:REF_META
           }
 
           $startBody = @{
-            ticket = $env:PROXY_TICKET
+            ticket = $ticket
             op = "start"
             input = $actorInput
           } | ConvertTo-Json -Depth 10 -Compress
 
-          Write-Host "[Hybrid] Starting zt-playwright Actor via zero-trust (internal Apify Proxy: useApifyProxy=$useApify, groups=$($groups -join '+'), country=$cc)..." -ForegroundColor Cyan
+          Write-Host "[Hybrid] Starting zt-playwright Actor via zero-trust (downloadMode=$($actorInput.downloadMode), applyMasking=$($actorInput.applyMasking), useApifyProxy=$useApify, groups=$($groups -join '+'), country=$cc)..." -ForegroundColor Cyan
           $startDeadline = (Get-Date).AddMinutes(5)
           $startResp = $null
           $attempt = 0
@@ -641,7 +665,7 @@ jobs:
 
           while ((Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 8
-            $pollBody = @{ ticket = $env:PROXY_TICKET; op = "status"; runId = $runId; datasetId = $dsId } | ConvertTo-Json -Compress
+            $pollBody = @{ ticket = $ticket; op = "status"; runId = $runId; datasetId = $dsId } | ConvertTo-Json -Compress
             try {
               $lastResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $pollBody -TimeoutSec 30
             } catch {
@@ -674,13 +698,26 @@ jobs:
             apifyRunId = $runId
             apifyStatus = $finalStatus
             finalUrl = if ($item) { $item.finalUrl } else { "" }
+            applyMasking = [bool]$actorInput.applyMasking
             proxyIp = if ($item) { $item.proxyIp } else { $null }
             proxyCountry = if ($item) { $item.proxyCountry } else { $null }
+            proxyLocale = if ($item -and $item.proxyLocale) { [string]$item.proxyLocale } elseif ($lastResp -and $lastResp.proxyLocale) { [string]$lastResp.proxyLocale } else { $null }
+            proxyTimezoneIana = if ($item -and $item.proxyTimezoneIana) { [string]$item.proxyTimezoneIana } elseif ($lastResp -and $lastResp.proxyTimezoneIana) { [string]$lastResp.proxyTimezoneIana } else { $null }
+            proxyCity = if ($item -and $item.proxyCity) { [string]$item.proxyCity } elseif ($lastResp -and $lastResp.proxyCity) { [string]$lastResp.proxyCity } else { $null }
+            proxyRegion = if ($item -and $item.proxyRegion) { [string]$item.proxyRegion } elseif ($lastResp -and $lastResp.proxyRegion) { [string]$lastResp.proxyRegion } else { $null }
+            proxyLat = if ($item -and $null -ne $item.proxyLat) { $item.proxyLat } elseif ($lastResp -and $null -ne $lastResp.proxyLat) { $lastResp.proxyLat } else { $null }
+            proxyLon = if ($item -and $null -ne $item.proxyLon) { $item.proxyLon } elseif ($lastResp -and $null -ne $lastResp.proxyLon) { $lastResp.proxyLon } else { $null }
+            proxySessionId = if ($item -and $item.proxySessionId) { [string]$item.proxySessionId } else { $null }
             download = [ordered]@{
               triggered = if ($item) { [bool]$item.downloadTriggered } else { $false }
               matched = if ($item) { [bool]$item.downloadMatchedFilter } else { $false }
               filename = if ($item) { $item.downloadFilename } else { $null }
               url = if ($item) { $item.downloadUrl } else { $null }
+              downloadMode = if ($item -and $item.downloadMode) { [string]$item.downloadMode } else { $actorInput.downloadMode }
+              savedInActor = if ($item) { [bool]$item.savedInActor } else { $false }
+              kvKey = if ($item -and $item.kvKey) { [string]$item.kvKey } else { $null }
+              kvStoreId = if ($lastResp -and $lastResp.kvStoreId) { [string]$lastResp.kvStoreId } elseif ($item -and $item.kvStoreId) { [string]$item.kvStoreId } else { $null }
+              kvDownloadUrl = if ($lastResp -and $lastResp.kvDownloadUrl) { [string]$lastResp.kvDownloadUrl } else { $null }
               savedPath = $null
               sizeBytes = 0
               sha256 = $null
@@ -719,9 +756,145 @@ jobs:
           if ($finalStatus -ne "SUCCEEDED") {
             Write-Host "::warning::Apify Actor finished with status $finalStatus"
           }
-          if ($isInstall -and (-not $summary.download.url)) {
-            throw "Apify Actor finished ($finalStatus) without capturing a downloadUrl. Error: $($summary.error)"
+          if ($isInstall -and (-not $summary.download.url) -and (-not $summary.download.kvDownloadUrl)) {
+            throw "Apify Actor finished ($finalStatus) without capturing a downloadUrl or kvDownloadUrl. Error: $($summary.error)"
           }
+
+      - name: "Apply Proxy-Matched Locale, Timezone & Language"
+        if: "env.LIVE_SKIP != '1' && ((env.LIVE_MASK_SET == '1' && env.LIVE_MASK == 'true') || (env.LIVE_MASK_SET != '1' && inputs.apply_masking))"
+        shell: pwsh
+        env:
+          ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
+          FALLBACK_COUNTRY: ${{ env.LIVE_PROXY_COUNTRY != '' && env.LIVE_PROXY_COUNTRY != '__SL_EMPTY__' && env.LIVE_PROXY_COUNTRY || inputs.proxy_country }}
+        run: |
+          $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
+          $meta = if (Test-Path $metaPath) { Get-Content $metaPath -Raw | ConvertFrom-Json } else { $null }
+          $country = if ($meta -and $meta.proxyCountry) { ([string]$meta.proxyCountry).Trim().ToUpper() } else { ([string]$env:FALLBACK_COUNTRY).Trim().ToUpper() }
+          if (-not $country) { $country = "US" }
+          $localeMap = @{
+            "US"="en-US"; "GB"="en-GB"; "CA"="en-CA"; "AU"="en-AU"; "NZ"="en-NZ"; "IE"="en-IE";
+            "FR"="fr-FR"; "DE"="de-DE"; "ES"="es-ES"; "IT"="it-IT"; "NL"="nl-NL"; "BE"="fr-BE";
+            "CH"="de-CH"; "AT"="de-AT"; "PT"="pt-PT"; "BR"="pt-BR"; "MX"="es-MX"; "AR"="es-AR";
+            "CL"="es-CL"; "CO"="es-CO"; "PL"="pl-PL"; "SE"="sv-SE"; "NO"="nb-NO"; "DK"="da-DK";
+            "FI"="fi-FI"; "GR"="el-GR"; "CZ"="cs-CZ"; "SK"="sk-SK"; "HU"="hu-HU"; "RO"="ro-RO";
+            "UA"="uk-UA"; "RU"="ru-RU"; "TR"="tr-TR"; "SA"="ar-SA"; "AE"="ar-AE"; "IN"="en-IN";
+            "PK"="en-PK"; "JP"="ja-JP"; "KR"="ko-KR"; "CN"="zh-CN"; "TW"="zh-TW"; "HK"="zh-HK";
+            "SG"="en-SG"; "MY"="ms-MY"; "ID"="id-ID"; "PH"="en-PH"; "TH"="th-TH"; "VN"="vi-VN";
+            "ZA"="en-ZA"; "NG"="en-NG"; "KE"="en-KE"
+          }
+          $winTzByCountry = @{
+            "US"="Eastern Standard Time"; "GB"="GMT Standard Time"; "CA"="Eastern Standard Time";
+            "AU"="AUS Eastern Standard Time"; "NZ"="New Zealand Standard Time"; "IE"="GMT Standard Time";
+            "FR"="Romance Standard Time"; "DE"="W. Europe Standard Time"; "ES"="Romance Standard Time";
+            "IT"="W. Europe Standard Time"; "NL"="W. Europe Standard Time"; "BE"="Romance Standard Time";
+            "CH"="W. Europe Standard Time"; "AT"="W. Europe Standard Time"; "PT"="GMT Standard Time";
+            "BR"="E. South America Standard Time"; "MX"="Central Standard Time (Mexico)";
+            "PL"="Central European Standard Time"; "SE"="W. Europe Standard Time"; "NO"="W. Europe Standard Time";
+            "DK"="Romance Standard Time"; "FI"="FLE Standard Time"; "GR"="GTB Standard Time";
+            "CZ"="Central Europe Standard Time"; "HU"="Central Europe Standard Time"; "RO"="GTB Standard Time";
+            "UA"="FLE Standard Time"; "RU"="Russian Standard Time"; "TR"="Turkey Standard Time";
+            "SA"="Arab Standard Time"; "AE"="Arabian Standard Time"; "IN"="India Standard Time";
+            "PK"="Pakistan Standard Time"; "JP"="Tokyo Standard Time"; "KR"="Korea Standard Time";
+            "CN"="China Standard Time"; "TW"="Taipei Standard Time"; "HK"="China Standard Time";
+            "SG"="Singapore Standard Time"; "MY"="Singapore Standard Time"; "ID"="SE Asia Standard Time";
+            "PH"="Singapore Standard Time"; "TH"="SE Asia Standard Time"; "VN"="SE Asia Standard Time";
+            "ZA"="South Africa Standard Time"; "NG"="W. Central Africa Standard Time"; "KE"="E. Africa Standard Time"
+          }
+          $ianaToWin = @{
+            "UTC"="UTC"; "Etc/UTC"="UTC";
+            "America/New_York"="Eastern Standard Time"; "America/Chicago"="Central Standard Time";
+            "America/Denver"="Mountain Standard Time"; "America/Los_Angeles"="Pacific Standard Time";
+            "America/Toronto"="Eastern Standard Time"; "America/Vancouver"="Pacific Standard Time";
+            "America/Sao_Paulo"="E. South America Standard Time"; "America/Mexico_City"="Central Standard Time (Mexico)";
+            "America/Argentina/Buenos_Aires"="Argentina Standard Time"; "America/Bogota"="SA Pacific Standard Time";
+            "America/Santiago"="Pacific SA Standard Time";
+            "Europe/London"="GMT Standard Time"; "Europe/Dublin"="GMT Standard Time"; "Europe/Lisbon"="GMT Standard Time";
+            "Europe/Paris"="Romance Standard Time"; "Europe/Madrid"="Romance Standard Time"; "Europe/Brussels"="Romance Standard Time";
+            "Europe/Berlin"="W. Europe Standard Time"; "Europe/Amsterdam"="W. Europe Standard Time"; "Europe/Rome"="W. Europe Standard Time";
+            "Europe/Zurich"="W. Europe Standard Time"; "Europe/Vienna"="W. Europe Standard Time"; "Europe/Stockholm"="W. Europe Standard Time";
+            "Europe/Oslo"="W. Europe Standard Time"; "Europe/Copenhagen"="Romance Standard Time";
+            "Europe/Warsaw"="Central European Standard Time"; "Europe/Prague"="Central Europe Standard Time";
+            "Europe/Budapest"="Central Europe Standard Time"; "Europe/Bucharest"="GTB Standard Time";
+            "Europe/Athens"="GTB Standard Time"; "Europe/Helsinki"="FLE Standard Time"; "Europe/Kyiv"="FLE Standard Time";
+            "Europe/Kiev"="FLE Standard Time"; "Europe/Moscow"="Russian Standard Time"; "Europe/Istanbul"="Turkey Standard Time";
+            "Asia/Riyadh"="Arab Standard Time"; "Asia/Dubai"="Arabian Standard Time"; "Asia/Kolkata"="India Standard Time";
+            "Asia/Karachi"="Pakistan Standard Time"; "Asia/Tokyo"="Tokyo Standard Time"; "Asia/Seoul"="Korea Standard Time";
+            "Asia/Shanghai"="China Standard Time"; "Asia/Taipei"="Taipei Standard Time"; "Asia/Hong_Kong"="China Standard Time";
+            "Asia/Singapore"="Singapore Standard Time"; "Asia/Kuala_Lumpur"="Singapore Standard Time";
+            "Asia/Jakarta"="SE Asia Standard Time"; "Asia/Manila"="Singapore Standard Time";
+            "Asia/Bangkok"="SE Asia Standard Time"; "Asia/Ho_Chi_Minh"="SE Asia Standard Time";
+            "Australia/Sydney"="AUS Eastern Standard Time"; "Australia/Melbourne"="AUS Eastern Standard Time";
+            "Pacific/Auckland"="New Zealand Standard Time"; "Africa/Johannesburg"="South Africa Standard Time";
+            "Africa/Lagos"="W. Central Africa Standard Time"; "Africa/Nairobi"="E. Africa Standard Time"
+          }
+          $geoMap = @{
+            "US"="244"; "GB"="242"; "CA"="39"; "AU"="12"; "DE"="94";
+            "FR"="84"; "BR"="32"; "MX"="166"; "ES"="217"; "VN"="251";
+            "CH"="223"; "ID"="111"; "IT"="118"; "NL"="176"; "PL"="191";
+            "AR"="11"; "CL"="46"; "CO"="51"; "IN"="113"; "JP"="122";
+            "KR"="134"; "CN"="45"; "TW"="237"; "RU"="203"; "TR"="235";
+            "SA"="205"; "AE"="224"; "ZA"="209"; "NG"="178"; "KE"="129";
+            "PH"="185"; "TH"="227"; "MY"="167"; "SG"="215"; "HK"="104";
+            "PT"="193"; "RO"="200"; "HU"="109"; "CZ"="75"; "SK"="214";
+            "UA"="241"; "GR"="98"; "SE"="221"; "NO"="177"; "DK"="61";
+            "FI"="77"; "BE"="21"; "AT"="14"; "NZ"="183"; "IE"="110"; "PK"="190"
+          }
+
+          $locale = if ($meta -and $meta.proxyLocale) { [string]$meta.proxyLocale } elseif ($localeMap.ContainsKey($country)) { $localeMap[$country] } else { "en-US" }
+          $tzIana = if ($meta -and $meta.proxyTimezoneIana) { [string]$meta.proxyTimezoneIana } else { "UTC" }
+          $winTz = if ($ianaToWin.ContainsKey($tzIana)) { $ianaToWin[$tzIana] } elseif ($winTzByCountry.ContainsKey($country)) { $winTzByCountry[$country] } else { "UTC" }
+          $city = if ($meta -and $meta.proxyCity) { [string]$meta.proxyCity } else { "" }
+          $region = if ($meta -and $meta.proxyRegion) { [string]$meta.proxyRegion } else { "" }
+          $realIp = if ($meta -and $meta.proxyIp) { [string]$meta.proxyIp } else { "n/a" }
+          $lat = if ($meta -and $null -ne $meta.proxyLat) { [string]$meta.proxyLat } else { "" }
+          $lon = if ($meta -and $null -ne $meta.proxyLon) { [string]$meta.proxyLon } else { "" }
+
+          Write-Host "============================================================" -ForegroundColor Cyan
+          Write-Host " OS-Level Locale & Fingerprint Alignment Engine Active" -ForegroundColor Cyan
+          Write-Host " Proxy IP        : $realIp ($country)" -ForegroundColor Gray
+          if ($city -or $region) { Write-Host " Location        : $((@($city, $region, $country) | Where-Object { $_ }) -join ', ')" -ForegroundColor Gray }
+          if ($lat -and $lon) { Write-Host " Geo Coords      : $lat, $lon" -ForegroundColor Gray }
+          Write-Host " IANA Timezone   : $tzIana -> Windows TZ: $winTz" -ForegroundColor Gray
+          Write-Host " Windows Locale  : $locale" -ForegroundColor Gray
+          Write-Host "============================================================" -ForegroundColor Cyan
+
+          if ($winTz -and $winTz -ne "UTC") {
+            try {
+              Set-TimeZone -Id $winTz -ErrorAction Stop
+              Write-Host "[Locale] Timezone set to: $winTz" -ForegroundColor Green
+            } catch {
+              try {
+                & tzutil.exe /s "$winTz"
+                if ($LASTEXITCODE -ne 0) { throw "tzutil exit code $LASTEXITCODE" }
+                Write-Host "[Locale] Timezone set via tzutil: $winTz" -ForegroundColor Green
+              } catch {
+                Write-Host "[Locale] WARNING: Could not set timezone '$winTz': $_" -ForegroundColor Yellow
+              }
+            }
+          }
+          try { Set-WinSystemLocale -SystemLocale $locale -ErrorAction Stop; Write-Host "[Locale] System locale set to: $locale" -ForegroundColor Green } catch { Write-Host "[Locale] WARNING: Set-WinSystemLocale failed: $_" -ForegroundColor Yellow }
+          try { Set-WinUILanguageOverride -Language $locale -ErrorAction Stop; Write-Host "[Locale] UI language override set to: $locale" -ForegroundColor Green } catch { Write-Host "[Locale] WARNING: Set-WinUILanguageOverride failed: $_" -ForegroundColor Yellow }
+          $geoId = $geoMap[$country]
+          if ($geoId) {
+            try { Set-WinHomeLocation -GeoId ([int]$geoId) -ErrorAction Stop; Write-Host "[Locale] Home location (GeoID) set to: $country ($geoId)" -ForegroundColor Green } catch { Write-Host "[Locale] WARNING: Set-WinHomeLocation failed: $_" -ForegroundColor Yellow }
+          }
+          try {
+            $langList = New-WinUserLanguageList $locale -ErrorAction Stop
+            Set-WinUserLanguageList $langList -Force -ErrorAction Stop
+            Write-Host "[Locale] User language list set to: $locale" -ForegroundColor Green
+          } catch {
+            Write-Host "[Locale] WARNING: Set-WinUserLanguageList failed: $_" -ForegroundColor Yellow
+          }
+          try {
+            $w32 = Get-Service -Name w32time -ErrorAction SilentlyContinue
+            if ($w32 -and $w32.Status -ne "Running") { Start-Service -Name w32time -ErrorAction SilentlyContinue }
+            $null = & w32tm.exe /resync /force 2>&1
+          } catch {}
+          $global:LASTEXITCODE = 0
+          "MASK_LOCALE=$locale" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MASK_TZ_IANA=$tzIana" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MASK_TZ_WIN=$winTz" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MASK_COUNTRY=$country" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: "Prepare Windows runner (Defender off, mouse-automation deps)"
         if: "env.LIVE_SKIP != '1' && (env.LIVE_ACTION || matrix.action_mode) == 'install'"
@@ -757,16 +930,26 @@ jobs:
         run: |
           $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
           $meta = Get-Content $metaPath -Raw | ConvertFrom-Json
-          $dlUrl = $meta.download.url
+          $dlMode = if ($meta.download.downloadMode) { [string]$meta.download.downloadMode } else { "runner" }
+          $kvUrl = if ($meta.download.kvDownloadUrl) { [string]$meta.download.kvDownloadUrl } else { "" }
+          $dlUrl = if ($meta.download.url) { [string]$meta.download.url } else { "" }
           $dlName = if ($meta.download.filename) { $meta.download.filename } else { "installer.exe" }
-          if (-not $dlUrl) {
-            throw "No download URL found in downloaded_installer.json"
+          if (-not $dlUrl -and -not $kvUrl) {
+            throw "No download URL or kvDownloadUrl found in downloaded_installer.json"
           }
           New-Item -ItemType Directory -Force -Path $env:DOWNLOAD_DIR | Out-Null
           $dest = Join-Path $env:DOWNLOAD_DIR $dlName
-          $ua = if ($env:REF_UA) { $env:REF_UA } else { "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0" }
-          Write-Host "[WinDL] Downloading $dlUrl -> $dest" -ForegroundColor Cyan
-          & curl.exe -fsSL -L --max-redirs 10 -A $ua -o $dest $dlUrl
+          if ($dlMode -eq "actor_kv" -and $kvUrl) {
+            Write-Host "[WinDL] Pulling installer saved in Apify KV Store via zero-trust -> $dest" -ForegroundColor Cyan
+            & curl.exe -fsSL -L --max-redirs 5 -o $dest $kvUrl
+          } else {
+            if ($dlMode -eq "actor_kv" -and -not $kvUrl) {
+              Write-Host "::warning::download_mode=actor_kv was requested, but kvDownloadUrl is empty; falling back to direct download URL."
+            }
+            $ua = if ($env:REF_UA) { $env:REF_UA } else { "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0" }
+            Write-Host "[WinDL] Downloading $dlUrl -> $dest" -ForegroundColor Cyan
+            & curl.exe -fsSL -L --max-redirs 10 -A $ua -o $dest $dlUrl
+          }
           if (-not (Test-Path $dest) -or (Get-Item $dest).Length -lt 1024) {
             throw "Downloaded file missing or too small: $dest"
           }
@@ -6230,8 +6413,9 @@ jobs:
         env:
           ARTIFACTS_DIR: "${{ github.workspace }}/pw-artifacts-${{ matrix.job_idx }}"
           SOFTWARE_CHOICE: ${{ inputs.software_choice }}
-          BROWSER_TYPE: ${{ inputs.browser_type }}
+          BROWSER_TYPE: "msedge"
           POST_WAIT_SEC: ${{ inputs.post_install_wait_sec }}
+          APPLY_MASKING: ${{ env.LIVE_MASK_SET == '1' && env.LIVE_MASK || inputs.apply_masking }}
           KEEP_ALIVE_DURATION: ${{ env.LIVE_KEEP != '' && env.LIVE_KEEP != '__SL_EMPTY__' && env.LIVE_KEEP || inputs.keep_alive_duration }}
         run: |
           $metaPath = Join-Path $env:ARTIFACTS_DIR "downloaded_installer.json"
@@ -6256,10 +6440,15 @@ jobs:
           #    opens its app never "finishes" and would otherwise block the post-install sequence.
           Remove-Item "$env:TEMP\installer_executed.flag","$env:TEMP\software_downloaded_success.flag","$env:TEMP\download_done.flag","$env:TEMP\abort_install.flag" -Force -ErrorAction SilentlyContinue
 
+          $effMask = if ($null -ne $meta.applyMasking) { [bool]$meta.applyMasking } else { ($env:APPLY_MASKING -eq "true") }
+          $effLang = if ($effMask -and $env:MASK_LOCALE) { $env:MASK_LOCALE } elseif ($effMask -and $meta.proxyLocale) { [string]$meta.proxyLocale } else { "en-US" }
+          $effPrim = ($effLang.Split("-")[0]).ToLower()
+          $effAccept = if ($effMask) { "$effLang,$effPrim;q=0.9,en;q=0.8" } else { "en-US,en;q=0.9" }
+          $effTzIana = if ($effMask -and $env:MASK_TZ_IANA) { $env:MASK_TZ_IANA } elseif ($effMask -and $meta.proxyTimezoneIana) { [string]$meta.proxyTimezoneIana } else { "UTC" }
           $credObj = @{
             proxy_user = ""; proxy_pass = ""; proxy_server = ""; proxy_type = "none"; use_proxy = $false
             target_url = ""; software_type = $actualSoftware; edge_exe = ""
-            lang_code = "en-US"; accept_lang = "en-US,en;q=0.9"; apply_masking = $true; tz_iana = "UTC"
+            lang_code = $effLang; accept_lang = $effAccept; apply_masking = $effMask; tz_iana = $effTzIana
             profile_tag = "P1"; post_behavior = "none"; expected_dest = ""; job_num = "${{ matrix.job_idx }}"
             ref_url = ""; ref_ua = ""; ref_meta = ""; short_hosts = ""
           }

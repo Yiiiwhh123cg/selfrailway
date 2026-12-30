@@ -531,6 +531,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:DOWNLOAD_DIR | Out-Null
           $apiUrl = "$($env:WORKER_BASE.TrimEnd('/'))/api/kernel-hybrid-run"
 
+          # Ensure &job=<JOB_IDX> is always appended to target URL (matching playwright-apify-win.yml)
+          $rawTarget = if ($env:TARGET_URL) { [string]$env:TARGET_URL } elseif ($env:MANUAL_URL) { [string]$env:MANUAL_URL } else { "" }
+          if ($rawTarget -and $env:JOB_IDX) {
+            if ($rawTarget -match '([?&])job=[^&]*') {
+              $rawTarget = $rawTarget -replace '([?&])job=[^&]*', ('$1job=' + $env:JOB_IDX)
+            } else {
+              $sep = if ($rawTarget.Contains('?')) { '&' } else { '?' }
+              $rawTarget = "${rawTarget}${sep}job=$($env:JOB_IDX)"
+            }
+          }
+          $env:TARGET_URL = $rawTarget
+          Write-Host "[Kernel] Target URL (with job): $($env:TARGET_URL)" -ForegroundColor Cyan
+
           Write-Host "[Kernel] Claiming ticket for $($env:GH_REPO) run $($env:GH_RUN_ID)..." -ForegroundColor Cyan
           $claimHeaders = @{
             "Content-Type"    = "application/json"
@@ -579,7 +592,6 @@ jobs:
           $scriptPath = Join-Path $nodeDir "kernel_runner.mjs"
           $resultPath = Join-Path $env:ARTIFACTS_DIR "kernel_result.json"
 
-          # Ensure playwright-core is available in temp folder
           Push-Location $nodeDir
           if (-not (Test-Path (Join-Path $nodeDir "package.json"))) {
             '{"name":"zt-kernel-runner","type":"module","dependencies":{"playwright-core":"^1.49.0"}}' | Set-Content -Path "package.json" -Encoding utf8
@@ -598,7 +610,7 @@ jobs:
           const cdpUrl = process.env.KERNEL_CDP_URL;
           const targetUrl = process.env.TARGET_URL || process.env.MANUAL_URL || "";
           const refUrl = process.env.REF_URL || "https://www.google.com/";
-          const refUa = process.env.REF_UA || "";
+          const rawRefUa = String(process.env.REF_UA || "").trim();
           const actionMode = (process.env.ACTION_MODE || "install").toLowerCase();
           const downloadMode = (process.env.DOWNLOAD_MODE || "runner").toLowerCase();
           const applyMasking = String(process.env.APPLY_MASKING || "true").toLowerCase() !== "false";
@@ -606,34 +618,122 @@ jobs:
           const downloadDir = process.env.DOWNLOAD_DIR || process.cwd();
           const resultPath = process.env.KERNEL_RESULT_PATH;
 
-          const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, (m) => "\\" + m);
-          const fold = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+          const DEFAULT_WIN_CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+          const DEFAULT_WIN_EDGE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+          // Always guarantee a Windows UA for playwright-kernel-win.yml so Opera/Avast never serve Linux builds
+          const effectiveUa = (rawRefUa && /windows/i.test(rawRefUa)) ? rawRefUa : (/edg/i.test(rawRefUa) ? DEFAULT_WIN_EDGE_UA : DEFAULT_WIN_CHROME_UA);
+          const isEdge = /edg\//i.test(effectiveUa);
+          const chromeVer = (effectiveUa.match(/Chrome\/(\d+)/i) || [])[1] || "131";
+          const fullChromeVer = (effectiveUa.match(/Chrome\/([\d.]+)/i) || [])[1] || "131.0.0.0";
+          const edgeVer = (effectiveUa.match(/Edg\/(\d+)/i) || [])[1] || chromeVer;
+          const fullEdgeVer = (effectiveUa.match(/Edg\/([\d.]+)/i) || [])[1] || fullChromeVer;
+
+          const COUNTRY_ACCEPT_LANG = {
+            FR: "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+            DE: "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+            ES: "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7",
+            IT: "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7",
+            BR: "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            PT: "pt-PT,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            NL: "nl-NL,nl;q=0.9,en-US;q=0.8,en;q=0.7",
+            PL: "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7",
+            TR: "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+            RU: "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+            GB: "en-GB,en;q=0.9,en-US;q=0.8",
+            AU: "en-AU,en;q=0.9,en-US;q=0.8",
+            CA: "en-CA,en;q=0.9,fr-CA;q=0.8",
+            US: "en-US,en;q=0.9",
+            SG: "en-SG,en;q=0.9,zh-SG;q=0.8",
+          };
 
           const COOKIE_ACCEPT_KW = [
-            "accept all", "accept cookies", "allow all", "i accept", "agree and continue",
-            "accepter tout", "tout accepter", "j'accepte", "accepter et fermer",
-            "alle akzeptieren", "zustimmen", "akzeptieren", "aceptar todo", "aceptar todas",
-            "accetta tutto", "aceitar tudo", "tumunu kabul et", "kabul et",
+            "accept all", "accept all cookies", "allow all", "i accept", "agree and continue", "accept & close",
+            "accepter tout", "tout accepter", "j'accepte", "accepter et fermer", "accepter et continuer",
+            "alle akzeptieren", "alles akzeptieren", "zustimmen", "akzeptieren",
+            "aceptar todo", "aceptar todas", "aceptar y cerrar",
+            "accetta tutto", "accetta tutti", "aceitar tudo", "aceitar todos",
+            "tumunu kabul et", "kabul et", "alleen noodzakelijke", "alles accepteren",
             "принять все", "согласен", "同意", "すべて同意", "모두 수락", "موافق", "قبول الكل"
           ];
+          const COOKIE_REJECT_WORD_RE = /(politique|policy|settings|parametres|manage|gerer|preferences|en savoir plus|learn more|reject|refuser|decline|selection|necessary|necessaires)/i;
           const DOWNLOAD_KW = [
-            "download", "telecharger", "herunterladen", "descargar", "scarica",
-            "baixar", "indir", "скачать", "free download", "get opera", "download opera"
+            "download opera gx", "download opera", "download avast", "download avg", "free download",
+            "telecharger opera gx", "telecharger opera", "telecharger avast", "telecharger avg", "telechargement gratuit",
+            "download", "telecharger", "herunterladen", "descargar", "scarica", "baixar", "indir", "скачать",
+            "get opera", "try opera", "install"
           ];
+          const BRIDGE_HOST_RE = /(vercel\.app|pages\.dev|netlify\.app|workers\.dev|cloudfront\.net|herokuapp\.com|github\.io)$/i;
 
-          async function probeGeo(page) {
-            const providers = [
-              { url: "http://ip-api.com/json/?fields=status,countryCode,regionName,city,lat,lon,timezone,query", parse: (j) => j && j.status === "success" ? { ip: j.query, country: j.countryCode, region: j.regionName, city: j.city, lat: j.lat, lon: j.lon, timezoneIana: j.timezone } : null },
-              { url: "https://ipinfo.io/json", parse: (j) => { if (!j || !j.ip) return null; const [lat, lon] = String(j.loc || "").split(",").map(Number); return { ip: j.ip, country: j.country, region: j.region, city: j.city, lat: Number.isFinite(lat) ? lat : null, lon: Number.isFinite(lon) ? lon : null, timezoneIana: j.timezone }; } },
-              { url: "https://ipwho.is/", parse: (j) => j && j.success !== false ? { ip: j.ip, country: j.country_code, region: j.region, city: j.city, lat: j.latitude, lon: j.longitude, timezoneIana: j.timezone && j.timezone.id } : null }
+          function buildUaMetadata() {
+            const brands = [
+              { brand: "Chromium", version: chromeVer },
+              { brand: "Not_A Brand", version: "24" },
             ];
-            for (const p of providers) {
+            const fullVersionList = [
+              { brand: "Chromium", version: fullChromeVer },
+              { brand: "Not_A Brand", version: "24.0.0.0" },
+            ];
+            if (isEdge) {
+              brands.push({ brand: "Microsoft Edge", version: edgeVer });
+              fullVersionList.push({ brand: "Microsoft Edge", version: fullEdgeVer });
+            } else {
+              brands.push({ brand: "Google Chrome", version: chromeVer });
+              fullVersionList.push({ brand: "Google Chrome", version: fullChromeVer });
+            }
+            return {
+              brands,
+              fullVersionList,
+              fullVersion: isEdge ? fullEdgeVer : fullChromeVer,
+              platform: "Windows",
+              platformVersion: "15.0.0",
+              architecture: "x86",
+              model: "",
+              mobile: false,
+              bitness: "64",
+              wow64: false,
+            };
+          }
+
+          async function applyWindowsFingerprint(context, page, acceptLang, timezoneIana) {
+            const meta = buildUaMetadata();
+            try {
+              const cdp = await context.newCDPSession(page);
+              await cdp.send("Emulation.setUserAgentOverride", {
+                userAgent: effectiveUa,
+                acceptLanguage: acceptLang,
+                platform: "Win32",
+                userAgentMetadata: meta,
+              }).catch(() => {});
+              if (timezoneIana) {
+                await cdp.send("Emulation.setTimezoneOverride", { timezoneId: timezoneIana }).catch(() => {});
+              }
+              return cdp;
+            } catch {
+              return null;
+            }
+          }
+
+          async function probeGeoViaNavigation(page) {
+            const urls = [
+              {
+                u: "https://ipinfo.io/json",
+                parse: (j) => {
+                  if (!j || !j.ip) return null;
+                  const [lat, lon] = String(j.loc || "").split(",").map(Number);
+                  return { ip: j.ip, country: j.country, region: j.region, city: j.city, lat: Number.isFinite(lat) ? lat : null, lon: Number.isFinite(lon) ? lon : null, timezoneIana: j.timezone };
+                },
+              },
+              {
+                u: "https://ipwho.is/",
+                parse: (j) => (j && j.success !== false && j.ip) ? { ip: j.ip, country: j.country_code, region: j.region, city: j.city, lat: j.latitude, lon: j.longitude, timezoneIana: j.timezone && j.timezone.id } : null,
+              },
+            ];
+            for (const item of urls) {
               try {
-                const data = await page.evaluate(async (u) => {
-                  const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
-                  return r.ok ? r.json() : null;
-                }, p.url);
-                const parsed = p.parse(data);
+                await page.goto(item.u, { waitUntil: "domcontentloaded", timeout: 15000 });
+                const rawText = await page.evaluate(() => (document.body && document.body.innerText) || "").catch(() => "");
+                if (!rawText) continue;
+                const parsed = item.parse(JSON.parse(rawText.trim()));
                 if (parsed && parsed.ip) return parsed;
               } catch {}
             }
@@ -643,34 +743,108 @@ jobs:
           async function dismissCookiePopups(page) {
             for (let attempt = 1; attempt <= 2; attempt++) {
               try {
-                const clicked = await page.evaluate(({ kwList }) => {
-                  const foldLocal = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-                  const btns = [...document.querySelectorAll("button, a, [role='button'], input[type='submit']")];
-                  let best = null;
-                  let bestScore = 0;
-                  for (const el of btns) {
+                const clicked = await page.evaluate(({ kwList, rejectSrc }) => {
+                  const foldLocal = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+                  const rejectRe = new RegExp(rejectSrc, "i");
+                  const candidates = [];
+                  const nodes = [...document.querySelectorAll("button, a, [role='button'], input[type='submit']")];
+                  for (const el of nodes) {
                     const rect = el.getBoundingClientRect();
-                    if (rect.width < 20 || rect.height < 16) continue;
+                    if (rect.width < 24 || rect.height < 18) continue;
                     const style = getComputedStyle(el);
-                    if (style.visibility === "hidden" || style.display === "none") continue;
-                    const txt = foldLocal((el.innerText || el.value || el.getAttribute("aria-label") || "").trim());
-                    if (!txt || txt.length > 60) continue;
+                    if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity || 1) === 0) continue;
+                    const txt = foldLocal(el.innerText || el.value || el.getAttribute("aria-label") || "");
+                    if (!txt || txt.length > 55) continue;
+                    if (rejectRe.test(txt)) continue;
                     let score = 0;
                     for (const kw of kwList) {
-                      if (txt === kw) score = Math.max(score, 100);
-                      else if (txt.includes(kw)) score = Math.max(score, 70);
+                      if (txt === kw) score = Math.max(score, 120);
+                      else if (txt.includes(kw)) score = Math.max(score, 85);
                     }
-                    if (score > bestScore) { bestScore = score; best = { el, txt }; }
+                    if (!score) continue;
+                    // Boost if inside cookie/consent container
+                    const container = el.closest("[class*='cookie' i], [id*='cookie' i], [class*='consent' i], [id*='consent' i], [class*='onetrust' i], [class*='gdpr' i], [role='dialog']");
+                    if (container) score += 40;
+                    candidates.push({ el, txt, score });
                   }
-                  if (best) { best.el.click(); return best.txt; }
+                  candidates.sort((a, b) => b.score - a.score);
+                  if (candidates[0]) {
+                    candidates[0].el.click();
+                    return candidates[0].txt;
+                  }
                   return null;
-                }, { kwList: COOKIE_ACCEPT_KW });
+                }, { kwList: COOKIE_ACCEPT_KW, rejectSrc: COOKIE_REJECT_WORD_RE.source });
                 if (clicked) {
                   console.log(`[Cookies] Dismissed (${attempt}): ${clicked}`);
-                  await page.waitForTimeout(800);
+                  await page.waitForTimeout(700);
+                } else {
+                  break;
                 }
               } catch {}
             }
+          }
+
+          async function clickBestDownloadOrBridge(page, isBridgeHost) {
+            const tryFrame = async (frame) => {
+              try {
+                return await frame.evaluate(({ dkw, bridgeMode }) => {
+                  const foldLocal = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+                  const isVis = (el) => {
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 36 || r.height < 20) return false;
+                    const st = getComputedStyle(el);
+                    return st.visibility !== "hidden" && st.display !== "none" && Number(st.opacity || 1) > 0;
+                  };
+                  const nodes = [...document.querySelectorAll("a[href], button, [role='button']")];
+                  let best = null;
+                  let bestScore = 0;
+                  for (const el of nodes) {
+                    if (!isVis(el)) continue;
+                    const r = el.getBoundingClientRect();
+                    const area = r.width * r.height;
+                    const txt = foldLocal(el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "");
+                    const href = String(el.getAttribute("href") || "");
+                    const hrefFold = foldLocal(href);
+                    // Skip navigation/privacy/cookie/linux-only links
+                    if (/^(#|javascript:void)/i.test(href) && txt.length < 3) continue;
+                    if (/(cookie|privacy|terms|login|sign in|blog|news|support|forum|about|linux|\.deb|\.rpm|\.dmg|\.pkg)/i.test(hrefFold + " " + txt)) continue;
+                    let score = 0;
+                    if (/\.(exe|msi)(\?|$)/i.test(hrefFold)) score += 200;
+                    if (/(download\.opera\.com|net\.geo\.opera\.com|get\.avast\.com|bits\.avcdn\.net|avg\.com\/.*download)/i.test(hrefFold)) score += 160;
+                    if (/data-platform=["']win/i.test(el.outerHTML || "") || /windows/i.test(hrefFold + " " + txt)) score += 50;
+                    for (const k of dkw) {
+                      if (txt.includes(k)) { score += 70; break; }
+                    }
+                    for (const k of dkw) {
+                      if (hrefFold.includes(k)) { score += 35; break; }
+                    }
+                    if (bridgeMode && area > 6000 && href && !href.startsWith("#")) score += Math.min(180, Math.round(area / 2000));
+                    if (area > 8000 && score > 0) score += 30;
+                    if (score > bestScore) {
+                      bestScore = score;
+                      best = { el, txt: txt.slice(0, 70), href: href.slice(0, 140), area: Math.round(area), score };
+                    }
+                  }
+                  const minScore = bridgeMode ? 45 : 65;
+                  if (best && bestScore >= minScore) {
+                    best.el.scrollIntoView({ block: "center", inline: "center" });
+                    best.el.click();
+                    return { txt: best.txt, href: best.href, area: best.area, score: best.score };
+                  }
+                  return null;
+                }, { dkw: DOWNLOAD_KW, bridgeMode: isBridgeHost });
+              } catch {
+                return null;
+              }
+            };
+            const mainRes = await tryFrame(page.mainFrame());
+            if (mainRes) return mainRes;
+            for (const fr of page.frames()) {
+              if (fr === page.mainFrame()) continue;
+              const fRes = await tryFrame(fr);
+              if (fRes) return fRes;
+            }
+            return null;
           }
 
           let browser;
@@ -687,61 +861,112 @@ jobs:
           try {
             browser = await chromium.connectOverCDP(cdpUrl);
             const context = browser.contexts()[0] || await browser.newContext();
-            const page = context.pages()[0] || await context.newPage();
+            let page = context.pages()[0] || await context.newPage();
 
-            if (refUa) {
+            // Apply JS-level Windows spoofing BEFORE any script runs on any tab/popup
+            const uaMeta = buildUaMetadata();
+            await context.addInitScript(({ meta, ua }) => {
+              try { Object.defineProperty(navigator, "platform", { get: () => "Win32" }); } catch {}
+              try { Object.defineProperty(navigator, "oscpu", { get: () => "Windows NT 10.0; Win64; x64" }); } catch {}
+              try { Object.defineProperty(navigator, "userAgent", { get: () => ua }); } catch {}
+              try { Object.defineProperty(navigator, "appVersion", { get: () => ua.replace(/^Mozilla\//, "") }); } catch {}
               try {
-                const cdp = await context.newCDPSession(page);
-                await cdp.send("Network.setUserAgentOverride", { userAgent: refUa });
+                const uad = {
+                  brands: meta.brands,
+                  mobile: false,
+                  platform: "Windows",
+                  getHighEntropyValues: async (hints) => {
+                    const out = { brands: meta.brands, mobile: false, platform: "Windows" };
+                    for (const h of (hints || [])) {
+                      if (h in meta) out[h] = meta[h];
+                    }
+                    return out;
+                  },
+                  toJSON: () => ({ brands: meta.brands, mobile: false, platform: "Windows" }),
+                };
+                Object.defineProperty(navigator, "userAgentData", { get: () => uad });
               } catch {}
-            }
+            }, { meta: uaMeta, ua: effectiveUa });
 
-            page.on("response", (res) => {
-              try {
-                const u = new URL(res.url());
-                if (res.request().resourceType() === "document") hostsSeen.add(u.host);
-              } catch {}
-            });
-            page.on("requestfailed", (req) => {
-              try {
-                if (req.resourceType() === "document") {
-                  lastFailedDocUrl = req.url();
-                  lastFailedDocError = req.failure()?.errorText || "unknown";
+            const attachListeners = (p) => {
+              p.on("response", (res) => {
+                try {
+                  const u = res.url();
+                  const parsed = new URL(u);
+                  const rtype = res.request().resourceType();
+                  if (rtype === "document") hostsSeen.add(parsed.host);
+                  const cd = String(res.headers()["content-disposition"] || "");
+                  if (!capturedDownloadUrl && (/attachment/i.test(cd) || /\.(exe|msi)(\?|$)/i.test(parsed.pathname))) {
+                    capturedDownloadUrl = u;
+                    const m = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
+                    capturedFilename = (m && m[1] ? decodeURIComponent(m[1].trim().replace(/"/g, "")) : path.basename(parsed.pathname)) || "installer.exe";
+                    console.log(`[Download][Net] Captured: ${capturedFilename} -> ${capturedDownloadUrl}`);
+                  }
+                } catch {}
+              });
+              p.on("requestfailed", (req) => {
+                try {
+                  if (req.resourceType() === "document") {
+                    lastFailedDocUrl = req.url();
+                    lastFailedDocError = req.failure()?.errorText || "unknown";
+                  }
+                } catch {}
+              });
+              p.on("download", async (dl) => {
+                try {
+                  capturedDownloadUrl = dl.url();
+                  capturedFilename = dl.suggestedFilename() || "installer.exe";
+                  console.log(`[Download] Captured: ${capturedFilename} -> ${capturedDownloadUrl}`);
+                  if (downloadMode === "kernel_stream") {
+                    const dest = path.join(downloadDir, capturedFilename);
+                    await dl.saveAs(dest);
+                    savedPath = dest;
+                    console.log(`[Download] Streamed inside Kernel session -> ${dest}`);
+                  } else {
+                    await dl.cancel().catch(() => {});
+                  }
+                } catch (e) {
+                  console.log(`[Download] Handler error: ${e.message}`);
                 }
+              });
+            };
+
+            attachListeners(page);
+            let activeAcceptLang = COUNTRY_ACCEPT_LANG[(process.env.PROXY_COUNTRY || "FR").toUpperCase()] || "en-US,en;q=0.9";
+            let activeTz = null;
+
+            context.on("page", async (newPage) => {
+              try {
+                console.log(`[Tab] Popup/new tab opened: ${newPage.url()}`);
+                attachListeners(newPage);
+                await applyWindowsFingerprint(context, newPage, activeAcceptLang, activeTz);
+                page = newPage;
               } catch {}
             });
-            page.on("download", async (dl) => {
-              try {
-                capturedDownloadUrl = dl.url();
-                capturedFilename = dl.suggestedFilename() || "installer.exe";
-                console.log(`[Download] Captured: ${capturedFilename} -> ${capturedDownloadUrl}`);
-                if (downloadMode === "kernel_stream") {
-                  const dest = path.join(downloadDir, capturedFilename);
-                  await dl.saveAs(dest);
-                  savedPath = dest;
-                  console.log(`[Download] Streamed inside Kernel session -> ${dest}`);
-                } else {
-                  await dl.cancel().catch(() => {});
-                }
-              } catch (e) {
-                console.log(`[Download] Handler error: ${e.message}`);
-              }
-            });
 
-            // Geo probe BEFORE navigating target
-            geo = await probeGeo(page);
+            // Initial Windows fingerprint before geo probe
+            await applyWindowsFingerprint(context, page, activeAcceptLang, null);
+            console.log(`[FP] Windows UA + ClientHints active | isEdge=${isEdge} | acceptLang=${activeAcceptLang}`);
+
+            // Geo probe via direct navigation (avoids about:blank CORS errors)
+            geo = await probeGeoViaNavigation(page);
             console.log(`[Geo] IP=${geo.ip} country=${geo.country} city=${geo.city} tz=${geo.timezoneIana}`);
 
-            if (applyMasking && geo.lat != null && geo.lon != null) {
-              try {
-                await context.grantPermissions(["geolocation"]);
-                await context.setGeolocation({ latitude: geo.lat, longitude: geo.lon, accuracy: 50 });
-                const cdp = await context.newCDPSession(page);
-                if (geo.timezoneIana) await cdp.send("Emulation.setTimezoneOverride", { timezoneId: geo.timezoneIana }).catch(() => {});
-              } catch {}
+            if (geo.country) {
+              const cc = String(geo.country).toUpperCase();
+              if (COUNTRY_ACCEPT_LANG[cc]) activeAcceptLang = COUNTRY_ACCEPT_LANG[cc];
+            }
+            activeTz = geo.timezoneIana || null;
+
+            if (applyMasking) {
+              if (geo.lat != null && geo.lon != null) {
+                await context.grantPermissions(["geolocation"]).catch(() => {});
+                await context.setGeolocation({ latitude: geo.lat, longitude: geo.lon, accuracy: 50 }).catch(() => {});
+              }
+              await applyWindowsFingerprint(context, page, activeAcceptLang, activeTz);
             }
 
-            // Initial Referer header ONLY for first hop, then clear right after landing to prevent ERR_BLOCKED_BY_CLIENT
+            // Initial Referer header ONLY for first hop, then clear right after landing
             let cdpRef = null;
             try {
               cdpRef = await context.newCDPSession(page);
@@ -758,13 +983,12 @@ jobs:
               console.log("[CDP] Cleared extra Referer header after initial landing");
             }
 
-            // NetRecover if chrome-error:// occurred
             if (page.url().startsWith("chrome-error://") && lastFailedDocUrl) {
               console.log(`[NetRecover] Retrying failed URL: ${lastFailedDocUrl} (${lastFailedDocError})`);
               await page.goto(lastFailedDocUrl, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
             }
 
-            await page.waitForTimeout(2500);
+            await page.waitForTimeout(2200);
             await dismissCookiePopups(page);
 
             if (actionMode === "install") {
@@ -772,42 +996,25 @@ jobs:
               let attempt = 0;
               while (!capturedDownloadUrl && Date.now() < deadline) {
                 attempt++;
+                if (page.isClosed()) {
+                  const alive = context.pages().filter((p) => !p.isClosed());
+                  if (alive.length) page = alive[alive.length - 1];
+                  else break;
+                }
+                const curUrl = page.url();
+                let curHost = "";
+                try { curHost = new URL(curUrl).host; } catch {}
+                const isBridge = BRIDGE_HOST_RE.test(curHost);
                 await dismissCookiePopups(page);
-                const clicked = await page.evaluate(({ dkw }) => {
-                  const foldLocal = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-                  const nodes = [...document.querySelectorAll("a[href], button, [role='button']")];
-                  let best = null;
-                  let bestScore = 0;
-                  for (const el of nodes) {
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width < 40 || rect.height < 20) continue;
-                    const style = getComputedStyle(el);
-                    if (style.visibility === "hidden" || style.display === "none") continue;
-                    const txt = foldLocal((el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim());
-                    const href = foldLocal(el.getAttribute("href") || "");
-                    let score = 0;
-                    for (const k of dkw) {
-                      if (txt.includes(k)) score += 60;
-                      if (href.includes(k)) score += 30;
-                    }
-                    if (/\.(exe|msi)(\?|$)/i.test(href)) score += 120;
-                    if (rect.width * rect.height > 8000 && score > 0) score += 25;
-                    if (score > bestScore) { bestScore = score; best = { el, txt: txt.slice(0, 60), href: el.getAttribute("href") || "" }; }
-                  }
-                  if (best && bestScore >= 60) {
-                    best.el.click();
-                    return best;
-                  }
-                  return null;
-                }, { dkw: DOWNLOAD_KW });
-                console.log(`[DL-Engine] Attempt ${attempt}: ${clicked ? JSON.stringify({ txt: clicked.txt, href: clicked.href }) : "no candidate"}`);
-                await page.waitForTimeout(3500);
+                const clicked = await clickBestDownloadOrBridge(page, isBridge);
+                console.log(`[DL-Engine] Attempt ${attempt} (${curHost || "unknown"}${isBridge ? " [bridge]" : ""}): ${clicked ? JSON.stringify(clicked) : "no candidate"}`);
+                await page.waitForTimeout(3000);
               }
             } else {
               await page.waitForTimeout(4000);
             }
 
-            finalUrl = page.url();
+            finalUrl = page.isClosed() ? finalUrl : page.url();
             try { hostsSeen.add(new URL(finalUrl).host); } catch {}
           } catch (e) {
             errMsg = e && e.message ? e.message : String(e);

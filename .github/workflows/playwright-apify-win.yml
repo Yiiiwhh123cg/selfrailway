@@ -534,6 +534,8 @@ jobs:
           } | ConvertTo-Json -Compress
           $claimHeaders = @{
             Authorization = "Bearer $($env:GH_TOKEN)"
+            "X-GitHub-Repo" = $env:GH_REPO
+            "X-GitHub-Run-Id" = [string]$env:GH_RUN_ID
           }
           try {
             $claimResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -Headers $claimHeaders -ContentType "application/json" -Body $claimBody -TimeoutSec 30

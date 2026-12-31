@@ -877,6 +877,204 @@ jobs:
             return null;
           }
 
+          // ---- Avast xsmrt / avst1xsmrt 2-page gate (parity with Apify avast1_gate + avast_interstitial) ----
+          // Page 1 = big hero <img> (handled by clickBestDownloadOrBridge Stage 1).
+          // Page 2 (trianglerockers.com/show.php?...) = blue "Free download" CTA built from div/span/canvas,
+          // which Stage 1 (img only) and Stage 2 (a/button/[onclick] only) cannot see.
+          const AVAST_FREE_DL_KW = [
+            "free download", "download free", "download now", "download", "telecharger gratuitement", "telechargement gratuit",
+            "telecharger", "kostenloser download", "kostenlos herunterladen", "herunterladen", "descarga gratuita", "descargar gratis",
+            "descargar", "download gratis", "download gratuito", "baixar gratis", "baixar", "scarica gratis", "scarica",
+            "gratis downloaden", "downloaden", "pobierz za darmo", "pobierz", "ucretsiz indir", "indir", "get free", "get it free",
+            "stahnout zdarma", "ladda ner", "last ned", "lataa",
+          ];
+          const AVAST_DL_NEG = [
+            "buy", "premium", "upgrade", "pricing", "price", "subscribe", "compare", "acheter", "kaufen", "comprar", "comprare",
+            "kopen", "kup", "satin al", "mac", "android", "ios", "iphone", "ipad", "mobile", "extension", "business", "vpn",
+            "cleanup", "browser", "cookie", "privacy", "terms",
+          ];
+          const gateState = { tries: 0, lastTs: 0, t0: 0 };
+
+          async function gateSnapshot(page) {
+            try {
+              return await page.evaluate(() => {
+                const t = (document.body && document.body.innerText || "").replace(/\s+/g, " ").slice(0, 4000);
+                return { url: location.href, len: t.length, head: t.slice(0, 400), n: document.querySelectorAll("*").length };
+              });
+            } catch { return null; }
+          }
+          function gateChanged(a, b, url0) {
+            if (!b) return true; // page navigated / context destroyed -> something happened
+            if (b.url && url0 && b.url !== url0) return true;
+            if (!a) return false;
+            const dn = Math.abs((b.n || 0) - (a.n || 0)) / Math.max(1, a.n || 1);
+            const dl = Math.abs((b.len || 0) - (a.len || 0)) / Math.max(1, a.len || 1);
+            return b.head !== a.head && (dn > 0.12 || dl > 0.12);
+          }
+
+          // DOM-wide CTA finder: ANY element (div/span/canvas/svg/a/button/shadow) whose own visible text
+          // matches the free-download keywords and is not negative. Picks the largest in-viewport hit.
+          async function findAvastCta(page) {
+            const evalIn = async (frame) => {
+              try {
+                return await frame.evaluate(({ kws, neg }) => {
+                  const fold = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+                  const vh = window.innerHeight || 800, vw = window.innerWidth || 1280;
+                  const walk = (root, out) => {
+                    const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+                    for (const el of all) { out.push(el); if (el.shadowRoot) walk(el.shadowRoot, out); }
+                    return out;
+                  };
+                  const els = walk(document, []);
+                  let best = null, bestScore = -1;
+                  for (const el of els) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 90 || r.height < 28 || r.width > vw * 0.95) continue;
+                    if (r.bottom < 0 || r.top > vh) continue;
+                    const st = getComputedStyle(el);
+                    if (st.visibility === "hidden" || st.display === "none" || Number(st.opacity || 1) <= 0.05) continue;
+                    const raw = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("value") || "");
+                    const txt = fold(raw);
+                    if (!txt || txt.length > 60) continue;
+                    if (neg.some((n) => txt.includes(n))) continue;
+                    let hit = -1;
+                    for (let i = 0; i < kws.length; i++) { if (txt === kws[i]) { hit = i; break; } if (hit < 0 && txt.includes(kws[i])) hit = 1000 + i; }
+                    if (hit < 0) continue;
+                    // prefer the innermost small-text element that is a real control or has pointer cursor
+                    const clickable = el.matches("a,button,[role=button],[onclick],input[type=button],input[type=submit]") || st.cursor === "pointer";
+                    const area = r.width * r.height;
+                    const score = (clickable ? 5000000 : 0) + Math.min(area, 400000) - hit * 100;
+                    if (score > bestScore) {
+                      bestScore = score;
+                      best = { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), txt: txt.slice(0, 40), clickable };
+                    }
+                  }
+                  return best;
+                }, { kws: AVAST_FREE_DL_KW, neg: AVAST_DL_NEG });
+              } catch { return null; }
+            };
+            const main = await evalIn(page.mainFrame());
+            if (main) return { how: "dom", ...main };
+            for (const fr of page.frames()) {
+              if (fr === page.mainFrame()) continue;
+              const r = await evalIn(fr);
+              if (r) {
+                // translate iframe coords to page coords
+                try {
+                  const box = await (await fr.frameElement()).boundingBox();
+                  if (box) return { how: "dom-frame", ...r, cx: Math.round(box.x + r.cx), cy: Math.round(box.y + r.cy) };
+                } catch {}
+              }
+            }
+            return null;
+          }
+
+          // Pixel fallback (Apify mask="blue2"): find the biggest saturated-blue rounded block in the content area.
+          async function findBlueBlob(page) {
+            try {
+              const dims = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+              const buf = await page.screenshot({ type: "png", fullPage: false });
+              return await page.evaluate(async ({ b64, w, h }) => {
+                const img = new Image();
+                img.src = "data:image/png;base64," + b64;
+                await img.decode();
+                const sw = 160, sh = Math.max(40, Math.round(160 * h / w));
+                const c = document.createElement("canvas"); c.width = sw; c.height = sh;
+                const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, sw, sh);
+                const d = ctx.getImageData(0, 0, sw, sh).data;
+                const isBlue = (i) => { const r = d[i], g = d[i + 1], b = d[i + 2]; return b > 140 && b - r > 70 && b - g > 30; };
+                const y0 = Math.floor(sh * 0.15), y1 = Math.floor(sh * 0.85), x0 = Math.floor(sw * 0.05), x1 = Math.floor(sw * 0.95);
+                const seen = new Uint8Array(sw * sh);
+                let best = null;
+                for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+                  const p = y * sw + x;
+                  if (seen[p] || !isBlue(p * 4)) continue;
+                  let minx = x, maxx = x, miny = y, maxy = y, cnt = 0; const st = [p]; seen[p] = 1;
+                  while (st.length) {
+                    const q = st.pop(); const qx = q % sw, qy = (q / sw) | 0; cnt++;
+                    if (qx < minx) minx = qx; if (qx > maxx) maxx = qx; if (qy < miny) miny = qy; if (qy > maxy) maxy = qy;
+                    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+                      const nx = qx + dx, ny = qy + dy;
+                      if (nx < x0 || nx >= x1 || ny < y0 || ny >= y1) continue;
+                      const np = ny * sw + nx;
+                      if (seen[np] || !isBlue(np * 4)) continue;
+                      seen[np] = 1; st.push(np);
+                    }
+                  }
+                  const bw = maxx - minx + 1, bh = maxy - miny + 1;
+                  const fill = cnt / (bw * bh);
+                  if (bw / sw >= 0.12 && bw / sw <= 0.7 && bh / sh >= 0.04 && bh / sh <= 0.25 && fill >= 0.5) {
+                    if (!best || cnt > best.cnt) best = { cnt, cx: (minx + maxx) / 2 / sw, cy: (miny + maxy) / 2 / sh };
+                  }
+                }
+                return best ? { cx: Math.round(best.cx * w), cy: Math.round(best.cy * h) } : null;
+              }, { b64: buf.toString("base64"), w: dims.w, h: dims.h });
+            } catch { return null; }
+          }
+
+          // Keyboard backup (Apify _av1_tab / avast_interstitial step 2): click page centre, TAB up to 3x, ENTER on first in-page control.
+          async function gateKeyboardBackup(page) {
+            try {
+              const vp = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+              await page.keyboard.press("Escape").catch(() => {});
+              await page.mouse.click(Math.round(vp.w / 2), Math.round(vp.h * 0.3)).catch(() => {});
+              await page.waitForTimeout(500);
+              for (let n = 1; n <= 3; n++) {
+                await page.keyboard.press("Tab");
+                await page.waitForTimeout(500);
+                const f = await page.evaluate(() => {
+                  const a = document.activeElement; if (!a || a === document.body) return null;
+                  const r = a.getBoundingClientRect();
+                  return { tag: a.tagName, txt: String(a.innerText || a.getAttribute("aria-label") || "").slice(0, 30), w: r.width, h: r.height, top: r.top };
+                }).catch(() => null);
+                if (f && f.w >= 90 && f.h >= 24 && f.top > 40) {
+                  await page.waitForTimeout(300);
+                  await page.keyboard.press("Enter");
+                  return { how: "tab-enter", tabs: n, focus: f.tag + ":" + f.txt };
+                }
+              }
+            } catch {}
+            return null;
+          }
+
+          // One full gate activation round. Returns what was done, or null if nothing could be activated.
+          async function avastGateStep(page) {
+            const url0 = page.url();
+            const snap0 = await gateSnapshot(page);
+            let did = null;
+            const cta = await findAvastCta(page);
+            if (cta) {
+              console.log(`[AvastGate] CTA via ${cta.how} '${cta.txt}' ${cta.w}x${cta.h} at (${cta.cx},${cta.cy}) -> mouse click`);
+              await page.mouse.move(cta.cx, cta.cy).catch(() => {});
+              await page.waitForTimeout(200);
+              await page.mouse.click(cta.cx, cta.cy).catch(() => {});
+              did = { how: cta.how, txt: cta.txt, cx: cta.cx, cy: cta.cy };
+            } else {
+              const blob = await findBlueBlob(page);
+              if (blob) {
+                console.log(`[AvastGate] blue CTA blob at (${blob.cx},${blob.cy}) -> mouse click`);
+                await page.mouse.move(blob.cx, blob.cy).catch(() => {});
+                await page.waitForTimeout(200);
+                await page.mouse.click(blob.cx, blob.cy).catch(() => {});
+                did = { how: "blue-blob", cx: blob.cx, cy: blob.cy };
+              }
+            }
+            if (did) {
+              await page.waitForTimeout(3000);
+              if (capturedDownloadUrl) return did;
+              const cur = page.isClosed() ? null : await gateSnapshot(page);
+              if (gateChanged(snap0, cur, url0)) { console.log("[AvastGate] gate passed after click: " + (cur && cur.url ? cur.url.slice(0, 90) : "page changed")); return did; }
+              console.log("[AvastGate] click not confirmed - keyboard backup");
+            }
+            const kb = await gateKeyboardBackup(page);
+            if (kb) {
+              console.log(`[AvastGate] keyboard backup: TAB x${kb.tabs} focus='${kb.focus}' -> ENTER`);
+              await page.waitForTimeout(3000);
+              return kb;
+            }
+            return did;
+          }
+
           let browser;
           const hostsSeen = new Set();
           let capturedDownloadUrl = null;
@@ -1061,6 +1259,20 @@ jobs:
                 await dismissCookiePopups(page);
                 const clicked = await clickBestDownloadOrBridge(page, isBridge);
                 console.log(`[DL-Engine] Attempt ${attempt} (${curHost || "unknown"}${isBridge ? " [bridge]" : ""}): ${clicked ? JSON.stringify(clicked) : "no candidate"}`);
+                // Avast xsmrt / avst1xsmrt 2nd gate page: no <img>/<a>/<button> candidate -> DOM-wide CTA, blue blob, TAB+ENTER (Apify avast1_gate parity)
+                if (!clicked && !capturedDownloadUrl && isBridge && gateState.tries < 4 && (Date.now() - gateState.lastTs) >= 12000) {
+                  if (!gateState.t0) {
+                    gateState.t0 = Date.now();
+                    console.log("[AvastGate] bridge page without candidate - waiting for it to settle before activating");
+                    await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+                    await page.waitForTimeout(4000);
+                  }
+                  gateState.tries++;
+                  gateState.lastTs = Date.now();
+                  console.log(`[AvastGate] activation round ${gateState.tries}/4 on ${curHost}`);
+                  const g = await avastGateStep(page).catch((e) => { console.log("[AvastGate] error: " + (e && e.message ? e.message : e)); return null; });
+                  console.log(`[AvastGate] round ${gateState.tries} result: ${g ? JSON.stringify(g) : "nothing activated"}`);
+                }
                 await page.waitForTimeout(3000);
               }
             } else {
@@ -1091,7 +1303,15 @@ jobs:
                     break;
                   }
                 } else {
-                  console.log(`[ClickPath] No interstitial candidate on ${curHost || "unknown"} — waiting briefly`);
+                  console.log(`[ClickPath] No interstitial candidate on ${curHost || "unknown"} — trying Avast gate step`);
+                  if (isBridge && gateState.tries < 2) {
+                    gateState.tries++;
+                    gateState.lastTs = Date.now();
+                    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+                    const g = await avastGateStep(page).catch(() => null);
+                    console.log(`[ClickPath] AvastGate result: ${g ? JSON.stringify(g) : "nothing activated"}`);
+                    if (g) { smartClicks++; await page.waitForTimeout(2500); continue; }
+                  }
                   await page.waitForTimeout(2500);
                   break;
                 }

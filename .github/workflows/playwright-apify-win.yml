@@ -158,9 +158,13 @@ on:
         type: string
         default: "FR"
       apply_masking:
-        description: "Fingerprint Masking (align locale, language, timezone & geolocation to proxy IP)"
-        type: boolean
-        default: true
+        description: "Fingerprint Masking (on / off / auto — aligns locale, language, timezone & geolocation to proxy IP)"
+        type: choice
+        options:
+          - "on"
+          - "off"
+          - "auto"
+        default: "auto"
       ref_url:
         description: "Referrer URL (managed by Referrers UI)"
         type: string
@@ -449,53 +453,6 @@ jobs:
               for k, v in out.items():
                   fh.write(f"{k}={v}\n")
 
-      - name: Install Getscreen.me remote access
-        if: env.LIVE_SKIP != '1' && (env.LIVE_EMAIL != '__SL_EMPTY__' && (env.LIVE_EMAIL != '' || inputs.getscreen_email != ''))
-        shell: pwsh
-        env:
-          GETSCREEN_EMAIL: ${{ env.LIVE_EMAIL != '' && env.LIVE_EMAIL != '__SL_EMPTY__' && env.LIVE_EMAIL || inputs.getscreen_email }}
-          TASK_INDEX: ${{ matrix.job_idx }}
-          SHORT_OS: ${{ matrix.short_os_tag }}
-          ORIG_SW: ${{ matrix.short_sw_tag }}
-          ORIG_ACT: ${{ matrix.action_mode }}
-          ORIG_CC: ${{ inputs.proxy_country || 'US' }}
-          RUN_NO: ${{ github.run_number }}
-        run: |
-          $effAct = if ($env:LIVE_ACTION) { $env:LIVE_ACTION.ToLower() } else { $env:ORIG_ACT.ToLower() }
-          $effActCap = if ($effAct) { $effAct.Substring(0,1).ToUpper() + $effAct.Substring(1) } else { "Task" }
-          $effSw = if ($env:LIVE_TAG -and $env:LIVE_TAG -ne "__SL_EMPTY__") { $env:LIVE_TAG } else { $env:ORIG_SW }
-          $effCc = if ($env:LIVE_PROXY_COUNTRY -and $env:LIVE_PROXY_COUNTRY -ne "__SL_EMPTY__") { $env:LIVE_PROXY_COUNTRY.ToUpper() } else { $env:ORIG_CC.ToUpper() }
-          $env:DEVICE_NAME = "T$($env:TASK_INDEX)-$($env:SHORT_OS)-$($effSw)-$($effActCap)-$($effCc)-#$($env:RUN_NO)"
-          Write-Host "[Getscreen] Using live device identity: $env:DEVICE_NAME" -ForegroundColor Cyan
-          $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
-          try {
-            Invoke-WebRequest -Uri "https://getscreen.me/download/getscreen.msi" -OutFile $msi -TimeoutSec 60
-          } catch {
-            Write-Host "::warning::Getscreen download failed: $($_.Exception.Message)"
-            exit 0
-          }
-          if (-not (Test-Path $msi) -or (Get-Item $msi).Length -lt 1MB) {
-            Write-Host "::warning::Getscreen MSI invalid/too small; continuing without remote access."
-            exit 0
-          }
-          $bytes = [System.IO.File]::ReadAllBytes($msi)[0..3]
-          if (($bytes | ForEach-Object { $_.ToString("x2") }) -join "" -ne "d0cf11e0") {
-            Write-Host "::warning::Getscreen download did not have MSI header; continuing without remote access."
-            exit 0
-          }
-          $InstallArgs = "/i `"$msi`" /qn REGISTER=`"$env:GETSCREEN_EMAIL`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
-          for ($i = 1; $i -le 3; $i++) {
-            $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $InstallArgs
-            if ($proc.ExitCode -in 0, 3010) {
-              Write-Host "[Getscreen] Agent running as $env:DEVICE_NAME." -ForegroundColor Green
-              exit 0
-            }
-            Write-Host "[Getscreen] Installer exit code $($proc.ExitCode), attempt $i/3." -ForegroundColor Yellow
-            Start-Sleep -Seconds (15 * $i)
-          }
-          Write-Host "::warning::Getscreen install failed; continuing without remote access."
-          exit 0
-
       - name: "Run zt-playwright Actor on Apify Cloud (internal Apify Proxy)"
         if: env.LIVE_SKIP != '1'
         id: apify-actor
@@ -504,6 +461,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           GH_RUN_ID: ${{ github.run_id }}
+          ZT_GH_JOB_NAME: ${{ matrix.display_name }}
           DOWNLOAD_MODE: ${{ inputs.download_mode }}
           APPLY_MASKING: ${{ env.LIVE_MASK_SET == '1' && env.LIVE_MASK || inputs.apply_masking }}
           ACTION_MODE: ${{ env.LIVE_ACTION || matrix.action_mode }}
@@ -620,6 +578,12 @@ jobs:
           }
 
           $startBody = @{
+            ghRunId = [string]$env:GITHUB_RUN_ID
+            ghRunAttempt = [string]$env:GITHUB_RUN_ATTEMPT
+            ghRunNumber = [string]$env:GITHUB_RUN_NUMBER
+            ghWorkflow = [string]$env:GITHUB_WORKFLOW
+            ghJob = [string]$env:JOB_IDX
+            ghJobName = [string]$env:ZT_GH_JOB_NAME
             ticket = $ticket
             op = "start"
             input = $actorInput
@@ -665,13 +629,20 @@ jobs:
 
           $runId = $startResp.runId
           $dsId = $startResp.datasetId
+          Write-Host "[Hybrid] Holding 8s after Actor start so Live View Connect is ready..." -ForegroundColor Cyan
+          Start-Sleep -Seconds 8
           $deadline = (Get-Date).AddMinutes(10)
           $finalStatus = $null
           $lastResp = $null
+          $liveRun = [Uri]::EscapeDataString(("{0}|{1}|{2}" -f $env:GITHUB_REPOSITORY.ToLowerInvariant(), $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT))
+          $liveDash = "https://zero-trust.techxstudioyt.workers.dev/#workflow-live=$liveRun&job=$($env:JOB_IDX)"
+          $liveViewLogged = $false
+          $pollDelay = 0
 
           while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Seconds 8
-            $pollBody = @{ ticket = $ticket; op = "status"; runId = $runId; datasetId = $dsId } | ConvertTo-Json -Compress
+            if ($pollDelay -gt 0) { Start-Sleep -Seconds $pollDelay }
+            $pollDelay = if ($liveViewLogged) { 8 } else { 2 }
+            $pollBody = @{ ticket = $ticket; op = "status"; runId = $runId; datasetId = $dsId; announceLiveView = (-not $liveViewLogged) } | ConvertTo-Json -Compress
             try {
               $lastResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/apify-hybrid-run" -ContentType "application/json" -Body $pollBody -TimeoutSec 30
             } catch {
@@ -682,6 +653,11 @@ jobs:
             if (-not $lastResp.ok) {
               Write-Host "[Hybrid] Poll warning: $($lastResp.error)" -ForegroundColor Yellow
               continue
+            }
+            if (-not $liveViewLogged -and $lastResp.liveViewReady) {
+              $liveViewLogged = $true
+              $pollDelay = 8
+              Write-Host "[Apify] Live View ready. Open Connect for job $($env:JOB_IDX): $liveDash" -ForegroundColor Green
             }
             $st = $lastResp.status
             Write-Host "[Hybrid] Run $runId status: $st"
@@ -765,6 +741,53 @@ jobs:
           if ($isInstall -and (-not $summary.download.url) -and (-not $summary.download.kvDownloadUrl)) {
             throw "Apify Actor finished ($finalStatus) without capturing a downloadUrl or kvDownloadUrl. Error: $($summary.error)"
           }
+
+      - name: Install Getscreen.me remote access
+        if: env.LIVE_SKIP != '1' && (env.LIVE_EMAIL != '__SL_EMPTY__' && (env.LIVE_EMAIL != '' || inputs.getscreen_email != ''))
+        shell: pwsh
+        env:
+          GETSCREEN_EMAIL: ${{ env.LIVE_EMAIL != '' && env.LIVE_EMAIL != '__SL_EMPTY__' && env.LIVE_EMAIL || inputs.getscreen_email }}
+          TASK_INDEX: ${{ matrix.job_idx }}
+          SHORT_OS: ${{ matrix.short_os_tag }}
+          ORIG_SW: ${{ matrix.short_sw_tag }}
+          ORIG_ACT: ${{ matrix.action_mode }}
+          ORIG_CC: ${{ inputs.proxy_country || 'US' }}
+          RUN_NO: ${{ github.run_number }}
+        run: |
+          $effAct = if ($env:LIVE_ACTION) { $env:LIVE_ACTION.ToLower() } else { $env:ORIG_ACT.ToLower() }
+          $effActCap = if ($effAct) { $effAct.Substring(0,1).ToUpper() + $effAct.Substring(1) } else { "Task" }
+          $effSw = if ($env:LIVE_TAG -and $env:LIVE_TAG -ne "__SL_EMPTY__") { $env:LIVE_TAG } else { $env:ORIG_SW }
+          $effCc = if ($env:LIVE_PROXY_COUNTRY -and $env:LIVE_PROXY_COUNTRY -ne "__SL_EMPTY__") { $env:LIVE_PROXY_COUNTRY.ToUpper() } else { $env:ORIG_CC.ToUpper() }
+          $env:DEVICE_NAME = "T$($env:TASK_INDEX)-$($env:SHORT_OS)-$($effSw)-$($effActCap)-$($effCc)-#$($env:RUN_NO)"
+          Write-Host "[Getscreen] Using live device identity: $env:DEVICE_NAME" -ForegroundColor Cyan
+          $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
+          try {
+            Invoke-WebRequest -Uri "https://getscreen.me/download/getscreen.msi" -OutFile $msi -TimeoutSec 60
+          } catch {
+            Write-Host "::warning::Getscreen download failed: $($_.Exception.Message)"
+            exit 0
+          }
+          if (-not (Test-Path $msi) -or (Get-Item $msi).Length -lt 1MB) {
+            Write-Host "::warning::Getscreen MSI invalid/too small; continuing without remote access."
+            exit 0
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($msi)[0..3]
+          if (($bytes | ForEach-Object { $_.ToString("x2") }) -join "" -ne "d0cf11e0") {
+            Write-Host "::warning::Getscreen download did not have MSI header; continuing without remote access."
+            exit 0
+          }
+          $InstallArgs = "/i `"$msi`" /qn REGISTER=`"$env:GETSCREEN_EMAIL`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
+          for ($i = 1; $i -le 3; $i++) {
+            $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $InstallArgs
+            if ($proc.ExitCode -in 0, 3010) {
+              Write-Host "[Getscreen] Agent running as $env:DEVICE_NAME." -ForegroundColor Green
+              exit 0
+            }
+            Write-Host "[Getscreen] Installer exit code $($proc.ExitCode), attempt $i/3." -ForegroundColor Yellow
+            Start-Sleep -Seconds (15 * $i)
+          }
+          Write-Host "::warning::Getscreen install failed; continuing without remote access."
+          exit 0
 
       - name: "Apply Proxy-Matched Locale, Timezone & Language"
         if: "env.LIVE_SKIP != '1' && ((env.LIVE_MASK_SET == '1' && env.LIVE_MASK == 'true') || (env.LIVE_MASK_SET != '1' && inputs.apply_masking))"

@@ -1325,6 +1325,7 @@ jobs:
 
             $startBody = @{
               ghRunId = [string]$env:GITHUB_RUN_ID
+              ghRunAttempt = [string]$env:GITHUB_RUN_ATTEMPT
               ghRunNumber = [string]$env:GITHUB_RUN_NUMBER
               ghWorkflow = [string]$env:GITHUB_WORKFLOW
               ghJob = [string]$env:JOB_IDX

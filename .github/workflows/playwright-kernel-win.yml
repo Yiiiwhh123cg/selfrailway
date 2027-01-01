@@ -456,53 +456,6 @@ jobs:
               for k, v in out.items():
                   fh.write(f"{k}={v}\n")
 
-      - name: Install Getscreen.me remote access
-        if: env.LIVE_SKIP != '1' && (env.LIVE_EMAIL != '__SL_EMPTY__' && (env.LIVE_EMAIL != '' || inputs.getscreen_email != ''))
-        shell: pwsh
-        env:
-          GETSCREEN_EMAIL: ${{ env.LIVE_EMAIL != '' && env.LIVE_EMAIL != '__SL_EMPTY__' && env.LIVE_EMAIL || inputs.getscreen_email }}
-          TASK_INDEX: ${{ matrix.job_idx }}
-          SHORT_OS: ${{ matrix.short_os_tag }}
-          ORIG_SW: ${{ matrix.short_sw_tag }}
-          ORIG_ACT: ${{ matrix.action_mode }}
-          ORIG_CC: ${{ inputs.proxy_country || 'US' }}
-          RUN_NO: ${{ github.run_number }}
-        run: |
-          $effAct = if ($env:LIVE_ACTION) { $env:LIVE_ACTION.ToLower() } else { $env:ORIG_ACT.ToLower() }
-          $effActCap = if ($effAct) { $effAct.Substring(0,1).ToUpper() + $effAct.Substring(1) } else { "Task" }
-          $effSw = if ($env:LIVE_TAG -and $env:LIVE_TAG -ne "__SL_EMPTY__") { $env:LIVE_TAG } else { $env:ORIG_SW }
-          $effCc = if ($env:LIVE_PROXY_COUNTRY -and $env:LIVE_PROXY_COUNTRY -ne "__SL_EMPTY__") { $env:LIVE_PROXY_COUNTRY.ToUpper() } else { $env:ORIG_CC.ToUpper() }
-          $env:DEVICE_NAME = "T$($env:TASK_INDEX)-$($env:SHORT_OS)-$($effSw)-$($effActCap)-$($effCc)-#$($env:RUN_NO)"
-          Write-Host "[Getscreen] Using live device identity: $env:DEVICE_NAME" -ForegroundColor Cyan
-          $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
-          try {
-            Invoke-WebRequest -Uri "https://getscreen.me/download/getscreen.msi" -OutFile $msi -TimeoutSec 60
-          } catch {
-            Write-Host "::warning::Getscreen download failed: $($_.Exception.Message)"
-            exit 0
-          }
-          if (-not (Test-Path $msi) -or (Get-Item $msi).Length -lt 1MB) {
-            Write-Host "::warning::Getscreen MSI invalid/too small; continuing without remote access."
-            exit 0
-          }
-          $bytes = [System.IO.File]::ReadAllBytes($msi)[0..3]
-          if (($bytes | ForEach-Object { $_.ToString("x2") }) -join "" -ne "d0cf11e0") {
-            Write-Host "::warning::Getscreen download did not have MSI header; continuing without remote access."
-            exit 0
-          }
-          $InstallArgs = "/i `"$msi`" /qn REGISTER=`"$env:GETSCREEN_EMAIL`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
-          for ($i = 1; $i -le 3; $i++) {
-            $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $InstallArgs
-            if ($proc.ExitCode -in 0, 3010) {
-              Write-Host "[Getscreen] Agent running as $env:DEVICE_NAME." -ForegroundColor Green
-              exit 0
-            }
-            Write-Host "[Getscreen] Installer exit code $($proc.ExitCode), attempt $i/3." -ForegroundColor Yellow
-            Start-Sleep -Seconds (15 * $i)
-          }
-          Write-Host "::warning::Getscreen install failed; continuing without remote access."
-          exit 0
-
       - name: "Run Playwright on Kernel.sh Cloud Browser (CDP)"
         if: "env.LIVE_SKIP != '1'"
         shell: pwsh
@@ -1486,6 +1439,53 @@ jobs:
           if (($env:ACTION_MODE -eq "install") -and (-not $summary.download.url) -and (-not $summary.download.savedPath)) {
             throw "Kernel.sh session finished without capturing a download URL. Error: $($summary.error)"
           }
+
+      - name: Install Getscreen.me remote access
+        if: env.LIVE_SKIP != '1' && (env.LIVE_EMAIL != '__SL_EMPTY__' && (env.LIVE_EMAIL != '' || inputs.getscreen_email != ''))
+        shell: pwsh
+        env:
+          GETSCREEN_EMAIL: ${{ env.LIVE_EMAIL != '' && env.LIVE_EMAIL != '__SL_EMPTY__' && env.LIVE_EMAIL || inputs.getscreen_email }}
+          TASK_INDEX: ${{ matrix.job_idx }}
+          SHORT_OS: ${{ matrix.short_os_tag }}
+          ORIG_SW: ${{ matrix.short_sw_tag }}
+          ORIG_ACT: ${{ matrix.action_mode }}
+          ORIG_CC: ${{ inputs.proxy_country || 'US' }}
+          RUN_NO: ${{ github.run_number }}
+        run: |
+          $effAct = if ($env:LIVE_ACTION) { $env:LIVE_ACTION.ToLower() } else { $env:ORIG_ACT.ToLower() }
+          $effActCap = if ($effAct) { $effAct.Substring(0,1).ToUpper() + $effAct.Substring(1) } else { "Task" }
+          $effSw = if ($env:LIVE_TAG -and $env:LIVE_TAG -ne "__SL_EMPTY__") { $env:LIVE_TAG } else { $env:ORIG_SW }
+          $effCc = if ($env:LIVE_PROXY_COUNTRY -and $env:LIVE_PROXY_COUNTRY -ne "__SL_EMPTY__") { $env:LIVE_PROXY_COUNTRY.ToUpper() } else { $env:ORIG_CC.ToUpper() }
+          $env:DEVICE_NAME = "T$($env:TASK_INDEX)-$($env:SHORT_OS)-$($effSw)-$($effActCap)-$($effCc)-#$($env:RUN_NO)"
+          Write-Host "[Getscreen] Using live device identity: $env:DEVICE_NAME" -ForegroundColor Cyan
+          $msi = Join-Path $env:RUNNER_TEMP "getscreen.msi"
+          try {
+            Invoke-WebRequest -Uri "https://getscreen.me/download/getscreen.msi" -OutFile $msi -TimeoutSec 60
+          } catch {
+            Write-Host "::warning::Getscreen download failed: $($_.Exception.Message)"
+            exit 0
+          }
+          if (-not (Test-Path $msi) -or (Get-Item $msi).Length -lt 1MB) {
+            Write-Host "::warning::Getscreen MSI invalid/too small; continuing without remote access."
+            exit 0
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($msi)[0..3]
+          if (($bytes | ForEach-Object { $_.ToString("x2") }) -join "" -ne "d0cf11e0") {
+            Write-Host "::warning::Getscreen download did not have MSI header; continuing without remote access."
+            exit 0
+          }
+          $InstallArgs = "/i `"$msi`" /qn REGISTER=`"$env:GETSCREEN_EMAIL`" CONFIG=`"name='$env:DEVICE_NAME' autostart=true nonadmin=true control=true disable_confirmation=true`""
+          for ($i = 1; $i -le 3; $i++) {
+            $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $InstallArgs
+            if ($proc.ExitCode -in 0, 3010) {
+              Write-Host "[Getscreen] Agent running as $env:DEVICE_NAME." -ForegroundColor Green
+              exit 0
+            }
+            Write-Host "[Getscreen] Installer exit code $($proc.ExitCode), attempt $i/3." -ForegroundColor Yellow
+            Start-Sleep -Seconds (15 * $i)
+          }
+          Write-Host "::warning::Getscreen install failed; continuing without remote access."
+          exit 0
 
       - name: "Apply Proxy-Matched Locale, Timezone & Language"
         if: "env.LIVE_SKIP != '1' && ((env.LIVE_MASK_SET == '1' && env.LIVE_MASK == 'true') || (env.LIVE_MASK_SET != '1' && inputs.apply_masking))"

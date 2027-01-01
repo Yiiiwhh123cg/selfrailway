@@ -1365,7 +1365,10 @@ jobs:
             $liveViewAvailable = [bool]$startResp.liveViewUrl
             Write-Host "============================================================" -ForegroundColor Magenta
             Write-Host "[Kernel] SESSION READY (attempt $geoTry/$maxGeoAttempts): $sessionId" -ForegroundColor Green
-            if ($liveViewAvailable) { Write-Host "[Kernel] Live View ready. Open Connect for job $($env:JOB_IDX): $liveDash" -ForegroundColor Green }
+            if ($liveViewAvailable) {
+              Write-Host "[Kernel] LIVE VIEW URL: $($startResp.liveViewUrl)" -ForegroundColor Green
+              Write-Host "[Kernel] Live View ready. Open Connect for job $($env:JOB_IDX): $liveDash" -ForegroundColor Green
+            }
             if ($liveViewAvailable) { Write-Host "[Kernel] Holding 8s before automation so Live View Connect is ready..." -ForegroundColor Cyan; Start-Sleep -Seconds 8 }
             Write-Host "[Kernel] Proxy mode: $($startResp.proxyMode) | Country: $($startResp.proxyCountry) | Fallback: $($startResp.proxyFallback)" -ForegroundColor Cyan
             Write-Host "============================================================" -ForegroundColor Magenta

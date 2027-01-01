@@ -538,6 +538,21 @@ jobs:
           $isSurf = ($env:ACTION_MODE -eq "surf")
           $hasManual = ($env:RUN_MANUAL_LINK -eq "true") -and [bool]($env:MANUAL_SOFTWARE_URL -and $env:MANUAL_SOFTWARE_URL.Trim())
 
+          if ([string]$env:APPLY_MASKING -eq 'auto') {
+            try {
+              $amUrl = "https://zero-trust.techxstudioyt.workers.dev/api/gh/auto-mask?repo=$($env:GH_REPO)&run_id=$($env:GH_RUN_ID)&job=$($env:JOB_IDX)"
+              $amResp = Invoke-RestMethod -Method GET -Uri $amUrl -TimeoutSec 10
+              if ($amResp -and $amResp.apply_masking) {
+                $env:APPLY_MASKING = [string]$amResp.apply_masking
+                Write-Host "[AutoMask] Resolved apply_masking=$($env:APPLY_MASKING) (mode=$($amResp.mode), lastFlippedJob=$($amResp.lastFlippedJob))" -ForegroundColor Cyan
+              } else {
+                $env:APPLY_MASKING = 'true'
+              }
+            } catch {
+              $env:APPLY_MASKING = if ((Get-Random -Minimum 0 -Maximum 2) -eq 0) { 'true' } else { 'false' }
+              Write-Host "[AutoMask] Fallback random apply_masking=$($env:APPLY_MASKING)" -ForegroundColor Yellow
+            }
+          }
           $actorInput = @{
             numInstalls = if ($isInstall) { 1 } else { 0 }
             numClicks = if ($isClick) { 1 } else { 0 }

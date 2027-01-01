@@ -161,9 +161,13 @@ on:
         type: string
         default: "FR"
       apply_masking:
-        description: "Fingerprint Masking (align locale, language, timezone & geolocation to proxy IP)"
-        type: boolean
-        default: true
+        description: "Fingerprint Masking (on / off / auto — aligns locale, language, timezone & geolocation to proxy IP)"
+        type: choice
+        options:
+          - "on"
+          - "off"
+          - "auto"
+        default: "auto"
       ref_url:
         description: "Referrer URL (managed by Referrers UI)"
         type: string

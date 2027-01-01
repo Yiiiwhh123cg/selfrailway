@@ -524,6 +524,7 @@ jobs:
           DOWNLOAD_DIR: "${{ runner.temp }}/zt-downloads-${{ matrix.job_idx }}"
           GH_REPO: ${{ github.repository }}
           GH_RUN_ID: ${{ github.run_id }}
+          ZT_GH_JOB_NAME: ${{ matrix.display_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -1366,6 +1367,11 @@ jobs:
             }
 
             $startBody = @{
+              ghRunId = [string]$env:GITHUB_RUN_ID
+              ghRunNumber = [string]$env:GITHUB_RUN_NUMBER
+              ghWorkflow = [string]$env:GITHUB_WORKFLOW
+              ghJob = [string]$env:JOB_IDX
+              ghJobName = [string]$env:ZT_GH_JOB_NAME
               op             = "start"
               ticket         = $ticket
               slot           = $slot

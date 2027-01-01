@@ -1308,7 +1308,9 @@ jobs:
           $resObj = $null
           $startResp = $null
           $sessionId = ""
-          $liveViewUrl = ""
+          $liveRun = [Uri]::EscapeDataString(("{0}|{1}|{2}" -f $env:GITHUB_REPOSITORY.ToLowerInvariant(), $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT))
+          $liveDash = "https://zero-trust.techxstudioyt.workers.dev/#workflow-live=$liveRun&job=$($env:JOB_IDX)"
+          $liveViewAvailable = $false
           $geoAttemptUsed = 0
           $effectiveMode = $requestedMode
           $geoMatched = $false
@@ -1345,10 +1347,11 @@ jobs:
             }
             $sessionId = [string]$startResp.sessionId
             $cdpUrl = [string]$startResp.cdpUrl
-            $liveViewUrl = [string]$startResp.liveViewUrl
+            $liveViewAvailable = [bool]$startResp.liveViewUrl
             Write-Host "============================================================" -ForegroundColor Magenta
             Write-Host "[Kernel] SESSION READY (attempt $geoTry/$maxGeoAttempts): $sessionId" -ForegroundColor Green
-            Write-Host "[Kernel] LIVE VIEW URL: $liveViewUrl" -ForegroundColor Yellow
+            if ($liveViewAvailable) { Write-Host "[Kernel] Live View ready. Open Connect for job $($env:JOB_IDX): $liveDash" -ForegroundColor Green }
+            if ($liveViewAvailable) { Write-Host "[Kernel] Holding 8s before automation so Live View Connect is ready..." -ForegroundColor Cyan; Start-Sleep -Seconds 8 }
             Write-Host "[Kernel] Proxy mode: $($startResp.proxyMode) | Country: $($startResp.proxyCountry) | Fallback: $($startResp.proxyFallback)" -ForegroundColor Cyan
             Write-Host "============================================================" -ForegroundColor Magenta
 
@@ -1408,7 +1411,7 @@ jobs:
           $summary = @{
             engine       = "kernel.sh"
             sessionId    = $sessionId
-            liveViewUrl  = $liveViewUrl
+            liveViewAvailable = $liveViewAvailable
             slot         = $slot
             proxyMode    = [string]$startResp.proxyMode
             proxyCountry = if ($resObj -and $resObj.geo -and $resObj.geo.country) { [string]$resObj.geo.country } else { [string]$startResp.proxyCountry }

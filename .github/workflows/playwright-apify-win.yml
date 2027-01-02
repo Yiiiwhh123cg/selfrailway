@@ -65,6 +65,11 @@ on:
           - "10 minutes"
           - "11 minutes"
           - "12 minutes"
+      job_offset:
+        description: "Optional starting offset for mixed-run job numbering (0-based)"
+        required: false
+        default: "0"
+        type: string
       num_installs:
         description: "Installs"
         type: string
@@ -111,17 +116,6 @@ on:
         description: "Run Manual Link"
         type: boolean
         default: true
-      consecutive_failures_cancel:
-        description: "Consecutive Device Failures"
-        type: choice
-        default: "3 Consecutive Failures"
-        options:
-          - "0 (Disabled)"
-          - "1 Consecutive Failure"
-          - "2 Consecutive Failures"
-          - "3 Consecutive Failures"
-          - "4 Consecutive Failures"
-          - "5 Consecutive Failures"
       install_timeout_sec:
         description: "Max seconds to wait for download start inside Apify Actor"
         type: string
@@ -191,6 +185,7 @@ jobs:
       - id: build
         shell: python
         env:
+          JOB_OFFSET: ${{ inputs.job_offset || '0' }}
           N_INST: ${{ inputs.num_installs }}
           N_CLK: ${{ inputs.num_clicks }}
           N_SURF: ${{ inputs.num_surfs }}
@@ -269,7 +264,7 @@ jobs:
           s_sw = short_sw(sw_choice, manual_url, run_manual)
           jobs = []
           for i, act in enumerate(actions):
-              idx = i + 1
+              idx = max(0, int(str(os.environ.get('JOB_OFFSET') or '0').strip() or '0')) + i + 1
               cap = act.capitalize()
               prev = actions[i - 1] if i > 0 else None
               if prev == "install" and act == "install":
@@ -553,6 +548,21 @@ jobs:
               Write-Host "[AutoMask] Fallback random apply_masking=$($env:APPLY_MASKING)" -ForegroundColor Yellow
             }
           }
+          try {
+            $rpRid = ""
+            if ($env:MANUAL_URL -match "[?&]rid=(\d+)") { $rpRid = $Matches[1] }
+            $rpBody = @{ repo = [string]$env:GITHUB_REPOSITORY; rid = $rpRid; job = [int]($env:JOB_IDX); task = 0; country = [string]$env:PROXY_COUNTRY } | ConvertTo-Json -Compress
+            $rpResp = Invoke-RestMethod -Method POST -Uri "https://zero-trust.techxstudioyt.workers.dev/api/gh/ref-profile" -ContentType "application/json" -Body $rpBody -TimeoutSec 8
+            if ($rpResp -and $rpResp.ok) {
+              if ($rpResp.ref_url) { $env:REF_URL = [string]$rpResp.ref_url }
+              if ($rpResp.ref_ua) { $env:REF_UA = [string]$rpResp.ref_ua }
+              if ($rpResp.ref_meta) { $env:REF_META = [string]$rpResp.ref_meta }
+              Write-Host "[Ref] job=$($env:JOB_IDX) src=$($rpResp.ref_source) br=$($rpResp.ref_browser) os=$($rpResp.ref_os) url=$($rpResp.ref_url) lang=$($rpResp.accept_lang)" -ForegroundColor Cyan
+            }
+          } catch {
+            Write-Host "[Ref] Live ref-profile fetch skipped (using fallback): $($_.Exception.Message)" -ForegroundColor DarkYellow
+          }
+
           $actorInput = @{
             numInstalls = if ($isInstall) { 1 } else { 0 }
             numClicks = if ($isClick) { 1 } else { 0 }
@@ -644,8 +654,7 @@ jobs:
 
           $runId = $startResp.runId
           $dsId = $startResp.datasetId
-          Write-Host "[Hybrid] Holding 8s after Actor start so Live View Connect is ready..." -ForegroundColor Cyan
-          Start-Sleep -Seconds 8
+          Write-Host "[Hybrid] Apify Actor started (runId=$runId). Checking Live View immediately..." -ForegroundColor Cyan
           $deadline = (Get-Date).AddMinutes(10)
           $finalStatus = $null
           $lastResp = $null

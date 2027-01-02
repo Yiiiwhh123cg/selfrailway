@@ -65,6 +65,11 @@ on:
           - "10 minutes"
           - "11 minutes"
           - "12 minutes"
+      job_offset:
+        description: "Optional starting offset for mixed-run job numbering (0-based)"
+        required: false
+        default: "0"
+        type: string
       num_installs:
         description: "Installs"
         type: string
@@ -111,17 +116,6 @@ on:
         description: "Run Manual Link"
         type: boolean
         default: true
-      consecutive_failures_cancel:
-        description: "Consecutive Device Failures"
-        type: choice
-        default: "3 Consecutive Failures"
-        options:
-          - "0 (Disabled)"
-          - "1 Consecutive Failure"
-          - "2 Consecutive Failures"
-          - "3 Consecutive Failures"
-          - "4 Consecutive Failures"
-          - "5 Consecutive Failures"
       install_timeout_sec:
         description: "Download start timeout (sec)"
         type: string
@@ -194,6 +188,7 @@ jobs:
       - id: build
         shell: python
         env:
+          JOB_OFFSET: ${{ inputs.job_offset || '0' }}
           N_INST: ${{ inputs.num_installs }}
           N_CLK: ${{ inputs.num_clicks }}
           N_SURF: ${{ inputs.num_surfs }}
@@ -272,7 +267,7 @@ jobs:
           s_sw = short_sw(sw_choice, manual_url, run_manual)
           jobs = []
           for i, act in enumerate(actions):
-              idx = i + 1
+              idx = max(0, int(str(os.environ.get('JOB_OFFSET') or '0').strip() or '0')) + i + 1
               cap = act.capitalize()
               prev = actions[i - 1] if i > 0 else None
               if prev == "install" and act == "install":

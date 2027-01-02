@@ -563,8 +563,34 @@ jobs:
 
           const cdpUrl = process.env.KERNEL_CDP_URL;
           const targetUrl = process.env.TARGET_URL || process.env.MANUAL_URL || "";
-          const refUrl = process.env.REF_URL || "https://www.google.com/";
-          const rawRefUa = String(process.env.REF_UA || "").trim();
+          let _liveRef = null;
+          try {
+            const _rpRidMatch = String(process.env.TARGET_URL || process.env.MANUAL_URL || "").match(/[?&]rid=(\d+)/);
+            const _rpRes = await fetch("https://zero-trust.techxstudioyt.workers.dev/api/gh/ref-profile", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                repo: String(process.env.GITHUB_REPOSITORY || ""),
+                rid: _rpRidMatch ? _rpRidMatch[1] : "",
+                job: parseInt(process.env.JOB_IDX || "1", 10) || 1,
+                task: 0,
+                country: String(process.env.PROXY_COUNTRY || "US").toUpperCase()
+              }),
+              signal: AbortSignal.timeout(8000)
+            });
+            if (_rpRes.ok) {
+              const _rpJson = await _rpRes.json().catch(() => null);
+              if (_rpJson && _rpJson.ok) {
+                _liveRef = _rpJson;
+                console.log("[Ref] job=" + (process.env.JOB_IDX || "1") + " src=" + (_liveRef.ref_source || "") + " br=" + (_liveRef.ref_browser || "") + " os=" + (_liveRef.ref_os || "") + " url=" + (_liveRef.ref_url || "") + " lang=" + (_liveRef.accept_lang || ""));
+              }
+            }
+          } catch (e) {
+            console.log("[Ref] Live ref-profile fetch skipped (using fallback): " + (e && e.message || e));
+          }
+          const refUrl = (_liveRef && _liveRef.ref_url) || process.env.REF_URL || "https://www.google.com/";
+          const rawRefUa = String((_liveRef && _liveRef.ref_ua) || process.env.REF_UA || "").trim();
+          if (_liveRef && _liveRef.ref_meta) process.env.REF_META = String(_liveRef.ref_meta);
           const actionMode = (process.env.ACTION_MODE || "install").toLowerCase();
           const downloadMode = (process.env.DOWNLOAD_MODE || "runner").toLowerCase();
           const applyMasking = String(process.env.APPLY_MASKING || "true").toLowerCase() !== "false";
